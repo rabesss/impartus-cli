@@ -46,7 +46,8 @@ LABEL org.opencontainers.image.revision="${COMMIT}"
 
 RUN apt-get update && \
     apt-get install --no-install-recommends -y \
-      ca-certificates ffmpeg liblzma5 libpcre2-8-0 perl-base tzdata && \
+      ca-certificates ffmpeg liblzma5 libpam-modules libpam-modules-bin \
+      libpam-runtime libpam0g libpcre2-8-0 libzstd1 perl-base tzdata zlib1g && \
     rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --shell /usr/sbin/nologin impartus && \
