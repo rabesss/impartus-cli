@@ -2553,6 +2553,18 @@ func isCanonicalCredentialKey(value string) bool {
 	return isSensitiveParam(value) || canonicalCredentialSuffix.MatchString(value)
 }
 
+var exactSensitiveAssignmentKey = regexp.MustCompile(`^` + sensitiveAssignmentKey + `$`)
+
+// IsCredentialKey reports whether key names a credential in structured data,
+// such as a JSON object member, using the same key names that free-form
+// assignment scrubbing treats as credential-bearing (token, password,
+// authorization, cookie, *_secret, api_key, ...). Callers redact the whole
+// value under such a key, since the value alone may look harmless.
+func IsCredentialKey(key string) bool {
+	canonical := canonicalCredentialKey(key)
+	return isCanonicalCredentialKey(canonical) || exactSensitiveAssignmentKey.MatchString(canonical)
+}
+
 func assignmentValueEnd(value string, start int, quoted bool) int {
 	if quoted && isQuotedValueStart(value, start) {
 		end, _ := quotedValueClose(value, start)

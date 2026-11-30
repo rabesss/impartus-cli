@@ -21,12 +21,16 @@ Optional `status`, `target`, `lecture`, `artifact`, `outputs`, `details`, and
 `error` fields carry event-specific data. URLs, credentials, playlist keys, and
 provider routing are never part of this contract. Before writing a record, the
 writer scrubs credential-bearing text from every serialized string, including
-nested artifact fields and `details` values and object keys. A string value is
-also judged together with its object key, so a value under a key such as
-`password` or `token` is scrubbed. This does not modify caller-owned data or
-change non-string JSON values. `details` follows Go's `encoding/json`
-serialization rules, including custom marshalers; unsupported or cyclic values
-fail without writing a partial record.
+nested artifact fields and `details` values and object keys. Under an object key
+that names a credential (such as `password`, `token`, `authorization`, `cookie`
+or `client_secret`), every string in the value is replaced with `REDACTED`,
+including strings inside an array or object such as an HTTP header map. Numbers
+and booleans are kept. The scrub is conservative: free text that looks like a
+credential assignment can be partly redacted, a string longer than 64 KiB is
+replaced with `REDACTED`, and two keys can scrub to the same text. This does not
+modify caller-owned data or change non-string JSON values. `details` follows
+Go's `encoding/json` serialization rules, including custom marshalers;
+unsupported or cyclic values fail without writing a partial record.
 
 ## Event order
 

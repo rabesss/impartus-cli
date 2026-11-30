@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -250,12 +251,22 @@ func TestEmitRejectsUnserializableDetailsWithoutOutput(t *testing.T) {
 func TestEmitScrubsValuesUnderSensitiveKeys(t *testing.T) {
 	t.Parallel()
 
+	header := http.Header{}
+	header.Set("Authorization", "Bearer header-bearer-value")
+	header.Set("Cookie", "sid=header-cookie-value; csrf=header-csrf-value")
+	header.Set("Set-Cookie", "session=header-session-value; Path=/")
+	header.Set("X-Api-Key", "header-api-key-value")
+	header.Set("Accept", "kept-accept-value")
 	event := Event{
 		Type: JobStarted, JobID: "job-1", Command: "download", Timestamp: time.Unix(6, 0).UTC(),
 		Details: map[string]any{
-			"password":      "hunter2-plain-value",
-			"token":         "opaque-plain-value",
+			"password":      "correct horse battery staple",
+			"token":         "opaque\tplain-value",
+			"client_secret": "abc}def-plain-value",
 			"Authorization": "opaque-header-value",
+			"headers":       header,
+			"secrets":       map[string]any{"password": []string{"list-password-value"}},
+			"refresh_token": map[string]any{"v": "object-token-value", "n": 7},
 			"nested":        []any{map[string]any{"access_token": "opaque-nested-value", "note": "kept-value"}},
 			"count":         9007199254740993,
 		},
@@ -265,18 +276,34 @@ func TestEmitScrubsValuesUnderSensitiveKeys(t *testing.T) {
 		t.Fatalf("Emit() error = %v", err)
 	}
 	got := output.String()
-	for _, leaked := range []string{"hunter2-plain-value", "opaque-plain-value", "opaque-header-value", "opaque-nested-value"} {
+	for _, leaked := range []string{
+		"horse", "battery", "staple", "plain-value", "opaque-header-value", "header-bearer-value",
+		"header-cookie-value", "header-csrf-value", "header-session-value", "header-api-key-value",
+		"list-password-value", "object-token-value", "opaque-nested-value",
+	} {
 		if strings.Contains(got, leaked) {
 			t.Fatalf("Emit() leaked %q under a sensitive key: %s", leaked, got)
 		}
 	}
-	for _, kept := range []string{`"note":"kept-value"`, `"count":9007199254740993`, `"password":`, `"Authorization":`} {
+	for _, kept := range []string{
+		`"note":"kept-value"`, `"count":9007199254740993`, `"password":"REDACTED"`, `"Authorization":"REDACTED"`,
+		`"Accept":["kept-accept-value"]`, `"refresh_token":{"n":7,"v":"REDACTED"}`,
+	} {
 		if !strings.Contains(got, kept) {
-			t.Fatalf("Emit() output lost %s: %s", kept, got)
+			t.Fatalf("Emit() output lacks %s: %s", kept, got)
 		}
 	}
-	var decoded map[string]any
-	if err := json.Unmarshal(output.Bytes(), &decoded); err != nil {
+	var decoded Event
+	decoder := json.NewDecoder(bytes.NewReader(output.Bytes()))
+	decoder.UseNumber()
+	if err := decoder.Decode(&decoded); err != nil {
 		t.Fatalf("Emit() wrote invalid JSON: %v: %s", err, got)
+	}
+	var again bytes.Buffer
+	if err := NewWriter(&again).Emit(decoded); err != nil {
+		t.Fatalf("re-Emit() error = %v", err)
+	}
+	if again.String() != got {
+		t.Fatalf("scrubbing is not idempotent:\nfirst  %s\nsecond %s", got, again.String())
 	}
 }

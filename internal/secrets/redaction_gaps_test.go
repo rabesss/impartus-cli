@@ -405,3 +405,18 @@ func fastestScrub(input string) time.Duration {
 	}
 	return best
 }
+
+func TestIsCredentialKey(t *testing.T) {
+	t.Parallel()
+
+	for _, key := range []string{"password", "Password", "token", "access_token", "refresh_token", "client_secret", "Authorization", "Cookie", "Set-Cookie", "X-Api-Key", "api_key", "private_key"} {
+		if !IsCredentialKey(key) {
+			t.Errorf("IsCredentialKey(%q) = false, want true", key)
+		}
+	}
+	for _, key := range []string{"note", "keyboard", "monkey", "author", "cache_key", "secretary", "sessionKey", "signal", "timestamp", "jobId", "artifactId", "sha256", "path"} {
+		if IsCredentialKey(key) {
+			t.Errorf("IsCredentialKey(%q) = true, want false", key)
+		}
+	}
+}
