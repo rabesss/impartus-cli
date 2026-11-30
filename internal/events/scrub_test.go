@@ -246,3 +246,37 @@ func TestEmitRejectsUnserializableDetailsWithoutOutput(t *testing.T) {
 		t.Fatal("Emit() mutated cyclic Details")
 	}
 }
+
+func TestEmitScrubsValuesUnderSensitiveKeys(t *testing.T) {
+	t.Parallel()
+
+	event := Event{
+		Type: JobStarted, JobID: "job-1", Command: "download", Timestamp: time.Unix(6, 0).UTC(),
+		Details: map[string]any{
+			"password":      "hunter2-plain-value",
+			"token":         "opaque-plain-value",
+			"Authorization": "opaque-header-value",
+			"nested":        []any{map[string]any{"access_token": "opaque-nested-value", "note": "kept-value"}},
+			"count":         9007199254740993,
+		},
+	}
+	var output bytes.Buffer
+	if err := NewWriter(&output).Emit(event); err != nil {
+		t.Fatalf("Emit() error = %v", err)
+	}
+	got := output.String()
+	for _, leaked := range []string{"hunter2-plain-value", "opaque-plain-value", "opaque-header-value", "opaque-nested-value"} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("Emit() leaked %q under a sensitive key: %s", leaked, got)
+		}
+	}
+	for _, kept := range []string{`"note":"kept-value"`, `"count":9007199254740993`, `"password":`, `"Authorization":`} {
+		if !strings.Contains(got, kept) {
+			t.Fatalf("Emit() output lost %s: %s", kept, got)
+		}
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(output.Bytes(), &decoded); err != nil {
+		t.Fatalf("Emit() wrote invalid JSON: %v: %s", err, got)
+	}
+}
