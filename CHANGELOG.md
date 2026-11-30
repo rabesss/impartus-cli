@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.1.34](https://github.com/rabesss/impartus-cli/compare/impartus-cli-v0.1.33...impartus-cli-v0.1.34) (2026-11-30)
+
+
+### Features
+
+* resume failed downloads from completed chunks ([#294](https://github.com/rabesss/impartus-cli/issues/294)) ([eec753d](https://github.com/rabesss/impartus-cli/commit/eec753d5c295db62ab482ef94fff6e3fbcd76bfe))
+* **security:** add opt-in strictMediaOrigins to refuse unconfigured media origins ([#308](https://github.com/rabesss/impartus-cli/issues/308)) ([05983e0](https://github.com/rabesss/impartus-cli/commit/05983e003955c5be74535d499ac5aa3c904b0b66))
+
+
+### Bug Fixes
+
+* **api:** close [#297](https://github.com/rabesss/impartus-cli/issues/297) follow-ups for HLS keys, error bodies and query separators ([#311](https://github.com/rabesss/impartus-cli/issues/311)) ([4a9bb6f](https://github.com/rabesss/impartus-cli/commit/4a9bb6f4151ddc003b1237e2e1976ad9e494bf8b))
+* **ci:** preserve govulncheck status and finish player/tuihost timing follow-ups ([#302](https://github.com/rabesss/impartus-cli/issues/302)) ([ad75c3c](https://github.com/rabesss/impartus-cli/commit/ad75c3cb4490b4dc56c14848f9ab63e3c7e10b57))
+* clear HLS, long-bearer error bodies, ';' queries and large URL components ([#297](https://github.com/rabesss/impartus-cli/issues/297)) ([6b2b78d](https://github.com/rabesss/impartus-cli/commit/6b2b78db331fd2d7e4f50dff42779ff015cf9f4a))
+* **deps:** move gorilla/websocket to the GO-2026-6278 fix ([#329](https://github.com/rabesss/impartus-cli/issues/329)) ([d127766](https://github.com/rabesss/impartus-cli/commit/d127766652eb24d3fdfe8c37279c01858e65e168))
+* retry transient upstream failures within a retry budget ([#293](https://github.com/rabesss/impartus-cli/issues/293)) ([58b7823](https://github.com/rabesss/impartus-cli/commit/58b7823c8cbf7d2a2bc7777ec36edf74b75d7c70))
+* **security:** bump Go to 1.27.3/1.26.10 and refresh bookworm-slim to clear Trivy gate ([#301](https://github.com/rabesss/impartus-cli/issues/301)) ([9903053](https://github.com/rabesss/impartus-cli/commit/99030535c7f6cd13133d43c8c0e873e1efc6ca6b))
+* **security:** close redaction gaps for base64 bearer, separator-less headers and quoted values ([#298](https://github.com/rabesss/impartus-cli/issues/298)) ([4c75361](https://github.com/rabesss/impartus-cli/commit/4c7536196128f8e1fe6572ae15041975b7bf3184))
+* **security:** scrub every serialized event string ([#262](https://github.com/rabesss/impartus-cli/issues/262)) ([5fc641d](https://github.com/rabesss/impartus-cli/commit/5fc641d986d94fe1c95111424de05d7078298850))
+* **security:** update Debian PAM, zstd and zlib runtime packages ([#333](https://github.com/rabesss/impartus-cli/issues/333)) ([efb4d5e](https://github.com/rabesss/impartus-cli/commit/efb4d5ec35a3e9686562e3f51c986701cc5cf8d7))
+
+
+### Testing
+
+* close [#313](https://github.com/rabesss/impartus-cli/issues/313) container and workflow-test follow-ups ([#318](https://github.com/rabesss/impartus-cli/issues/318)) ([1a5a7b8](https://github.com/rabesss/impartus-cli/commit/1a5a7b865d10b3fa7634d1feb23a1affee2ee9cc))
+* deflake tuihost and player timing tests under -race and CPU contention ([#296](https://github.com/rabesss/impartus-cli/issues/296)) ([f20f888](https://github.com/rabesss/impartus-cli/commit/f20f8880e0d1d886c4543e382c2668ca92eb702e))
+* follow-ups from [#302](https://github.com/rabesss/impartus-cli/issues/302) council (ignore-quit reap wait, security-report log, P3 nits) ([#307](https://github.com/rabesss/impartus-cli/issues/307)) ([6ee8ff8](https://github.com/rabesss/impartus-cli/commit/6ee8ff84acb1580ae3749305ce39a29a6bfd3e06))
+
+
+### Build System
+
+* **deps:** bump debian from bookworm-20261104-slim to bookworm-20261123-slim ([#328](https://github.com/rabesss/impartus-cli/issues/328)) ([fef55e8](https://github.com/rabesss/impartus-cli/commit/fef55e8dad05f202d2859f34afa18418a96add61))
+* **deps:** bump Go to 1.26.11 in the Docker image and go.mod ([#323](https://github.com/rabesss/impartus-cli/issues/323)) ([78c7fa9](https://github.com/rabesss/impartus-cli/commit/78c7fa99d71d80b20540925412e50ce464f22f9c))
+
+
+### CI/CD
+
+* **deps:** bump actions/setup-python from 7.0.0 to 7.1.0 ([#321](https://github.com/rabesss/impartus-cli/issues/321)) ([8e7c56c](https://github.com/rabesss/impartus-cli/commit/8e7c56c682bbd2c03963978192e468a4193ea607))
+* **deps:** bump amannn/action-semantic-pull-request from 6.1.1 to 6.1.4 ([#320](https://github.com/rabesss/impartus-cli/issues/320)) ([db76a63](https://github.com/rabesss/impartus-cli/commit/db76a6313a642d25273f0bf004134e46ff1dbbe4))
+* **deps:** bump docker/build-push-action from 7.3.0 to 7.4.0 ([#287](https://github.com/rabesss/impartus-cli/issues/287)) ([1111d49](https://github.com/rabesss/impartus-cli/commit/1111d49de1e1e739c4ef0582421187ff436a7379))
+* **deps:** bump docker/login-action from 4.6.0 to 4.8.0 ([#315](https://github.com/rabesss/impartus-cli/issues/315)) ([55a95db](https://github.com/rabesss/impartus-cli/commit/55a95db002f6d3abea56036aac6b564ba1ce2fe8))
+* **deps:** bump github/codeql-action/upload-sarif from 4.37.9 to 4.39.3 ([#314](https://github.com/rabesss/impartus-cli/issues/314)) ([c2aa874](https://github.com/rabesss/impartus-cli/commit/c2aa874d377f6fee43e2eb3cc614312f193e9552))
+* **deps:** bump reviewdog/action-golangci-lint from 2.10.0 to 2.10.2 ([#319](https://github.com/rabesss/impartus-cli/issues/319)) ([f291c26](https://github.com/rabesss/impartus-cli/commit/f291c26873d5f5ddd49d4cdeb4a43dd1aff4289b))
+* follow Factory-AI/droid-action@main instead of the v11 pin ([#295](https://github.com/rabesss/impartus-cli/issues/295)) ([8982f37](https://github.com/rabesss/impartus-cli/commit/8982f37bc1737d7706ebf2c78f76d6c85e32c268))
+* pin droid-action to v11 (bb78b44), the debug-artifact token fix ([6ed5249](https://github.com/rabesss/impartus-cli/commit/6ed5249be1f734bfadcd23c802134f96abb1c3e7))
+* smoke-test images, cross-compile arm64, one Go version, trackable debian pin ([#312](https://github.com/rabesss/impartus-cli/issues/312)) ([64583b0](https://github.com/rabesss/impartus-cli/commit/64583b0273be31ba2762a1a02e8932fb8cbf4069))
+
 ## [0.1.33](https://github.com/rabesss/impartus-cli/compare/impartus-cli-v0.1.32...impartus-cli-v0.1.33) (2026-10-19)
 
 
