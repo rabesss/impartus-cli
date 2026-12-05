@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["impartus-gui"]
+
+# Isolated workspace for `anomalyco/rune` (pinned to rev ae72f046c6d5ce0954964b4c258262223b3006b1).
+# Keeping Rune's 9 required `[patch.crates-io]` overrides here ensures the root
+# `impartus-core` and `impartus-cli` workspace stays minimal, TUI-free, and static-musl clean.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
+naga = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
+winit = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
+parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
