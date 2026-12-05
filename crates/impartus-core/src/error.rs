@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -37,6 +38,39 @@ pub enum Error {
 
     #[error("invalid selection: {0}")]
     InvalidSelection(String),
+
+    #[error("container signature mismatch for {} (expected {container})", path.display())]
+    ContainerMismatch { path: PathBuf, container: String },
+
+    #[error("file changed while reading: {0}")]
+    FileUnstable(String),
+
+    #[error("job not found: {0}")]
+    JobNotFound(String),
+
+    #[error("job is already in a terminal state: {0}")]
+    JobTerminal(String),
+
+    #[error("invalid job state transition: {0}")]
+    JobTransition(String),
+
+    #[error("job output file changed during completion: {0}")]
+    JobOutputUnstable(String),
+
+    #[error("lock is already held: {}", .0.display())]
+    LockHeld(PathBuf),
+
+    #[error("terminal event has already been emitted")]
+    TerminalEventAlreadyEmitted,
+
+    #[error("player IPC disconnected: {0}")]
+    PlayerDisconnected(String),
+
+    #[error("player IPC pending request limit reached")]
+    PlayerPendingLimit,
+
+    #[error("player command failed: {0}")]
+    PlayerCommandFailed(&'static str),
 
     #[error("playlist parse error: {0}")]
     PlaylistParse(String),

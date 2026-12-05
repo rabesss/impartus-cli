@@ -6,10 +6,14 @@ pub mod artifact;
 pub mod client;
 pub mod config;
 pub mod crypto;
+pub mod doctor;
 pub mod downloader;
 pub mod error;
+pub mod events;
 pub mod library;
+pub mod lockfile;
 pub mod models;
+pub mod player;
 pub mod secrets;
 pub mod selection;
 
