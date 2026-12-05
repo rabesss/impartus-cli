@@ -108,3 +108,10 @@ query.json
 .dolt/
 *.db
 .beads-credential-key
+
+# Rust
+!/Cargo.toml
+!/Cargo.lock
+!crates/
+!crates/**
+/target
