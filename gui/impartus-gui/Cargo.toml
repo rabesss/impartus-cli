@@ -1,0 +1,10 @@
+[package]
+name = "impartus-gui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native desktop GUI for Impartus built with anomalyco/rune on top of impartus-core."
+
+[dependencies]
+impartus-core = { path = "../../crates/impartus-core" }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "ae72f046c6d5ce0954964b4c258262223b3006b1" }
