@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/impartus-core",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/rabesss/impartus-cli"
+
+# Size-optimized release profile for headless CLI/server binaries (~3-5 MB stripped).
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Note on anomalyco/rune GUI integration:
+# Keep `impartus-gui` in a separate workspace that depends on
+# `impartus-core = { path = "../impartus-cli/crates/impartus-core" }`.
+# Rune currently requires `[patch.crates-io]` git overrides pinned to its `dev` rev
+# (winit, wgpu-hal, naga, parley_engine, accesskit_*, sctk-adwaita). Keeping those
+# patches isolated in the GUI workspace keeps `impartus-core` and headless CLI builds
+# fast, TUI-free, minimal, and static-musl clean.
