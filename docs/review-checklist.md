@@ -46,6 +46,7 @@ strongly recommended; raise them but do not block on minor cases.
   not be force-overridden on every `ApplyDefaults()`.
 - **Files stay under ~1000 lines.** Split god files (production or test) by
   concern. New behavior is added to the focused file, not appended to a monolith.
+  The 1000-line production Go cap is enforced by `file_size_policy_test.go`.
 
 ## Testing (SHOULD)
 
