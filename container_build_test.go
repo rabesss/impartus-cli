@@ -33,6 +33,7 @@ var (
 	buildStagePattern   = regexp.MustCompile(`(?m)^FROM (--platform=\$BUILDPLATFORM )?golang:(\d+\.\d+\.\d+)-([a-z]+)@sha256:[0-9a-f]{64} AS build$`)
 	runtimeStagePattern = regexp.MustCompile(`(?m)^FROM (debian:\S+)$`)
 	datedDebianPattern  = regexp.MustCompile(`^debian:([a-z]+)-\d{8}-slim@sha256:[0-9a-f]{64}$`)
+	readmeGoPattern     = regexp.MustCompile(`(?m)^- \*\*Go (\d+\.\d+(?:\.\d+)?)\+\*\*`)
 	// ffprobe piped into another command hides its exit status in dash, which has no pipefail.
 	ffprobePipePattern = regexp.MustCompile(`(?m)^[^#\n]*\bffprobe\b[^\n]*\|`)
 )
@@ -108,6 +109,29 @@ func TestGoModIsTheSingleGoVersion(t *testing.T) {
 	}
 	if build[2] != version {
 		t.Errorf("Dockerfile builds with golang:%s, but go.mod selects go%s; bump both in one change", build[2], version)
+	}
+}
+
+func TestREADMEAndMakefileMatchGoModVersion(t *testing.T) {
+	version := goModVersion(t)
+
+	readme := readRepoFile(t, "README.md")
+	match := readmeGoPattern.FindStringSubmatch(readme)
+	if match == nil {
+		t.Fatal("README.md is missing its `- **Go X.Y.Z+**` requirement line")
+	}
+	if match[1] != version {
+		t.Errorf("README.md requires Go %s+, but go.mod selects go%s; update README.md in the same change", match[1], version)
+	}
+
+	makefile := readRepoFile(t, "Makefile")
+	for i, line := range strings.Split(makefile, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		if strings.Contains(line, "GOTOOLCHAIN") || strings.Contains(line, "GO_TOOLCHAIN") {
+			t.Errorf("Makefile:%d overrides Go toolchain selection; go.mod is the single Go version", i+1)
+		}
 	}
 }
 

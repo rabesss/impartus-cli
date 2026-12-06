@@ -35,7 +35,7 @@ make security
 `go.mod` holds the only Go version: its `go` line (or a `toolchain` line, if
 one is ever added). CI, security scans and release builds read it through
 `actions/setup-go`, and the Dockerfile's `golang:<version>-bookworm` build image
-must match it. To bump Go, change `go.mod` and the Dockerfile tag and digest in
+must match it. To bump Go, change `go.mod`, `README.md`, and the Dockerfile tag and digest in
 the same PR; `container_build_test.go` fails if they differ. A Dependabot golang
 image bump therefore needs the matching `go.mod` change before it can merge.
 Moving to a new minor release can also need newer golangci-lint and gosec
