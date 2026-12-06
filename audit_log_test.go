@@ -247,9 +247,10 @@ type workflowFile struct {
 }
 
 type workflowJob struct {
-	Needs []string       `yaml:"needs"`
-	If    string         `yaml:"if"`
-	Steps []workflowStep `yaml:"steps"`
+	Permissions map[string]string `yaml:"permissions"`
+	Needs       []string          `yaml:"needs"`
+	If          string            `yaml:"if"`
+	Steps       []workflowStep    `yaml:"steps"`
 }
 
 type workflowStep struct {
@@ -355,6 +356,107 @@ func TestSecurityReportDownloadsGovulncheckLogBeforeReadingIt(t *testing.T) {
 	}
 }
 
+// TestSecurityReportDownloadsAllUploadedArtifacts ensures security-report
+// declares minimal permissions, downloads every artifact uploaded by its
+// upstream jobs with SHA-pinned continue-on-error steps before summarizing,
+// wires every download outcome and job result via env, and parses JSON/SARIF
+// structurally instead of using grep -c.
+func TestSecurityReportDownloadsAllUploadedArtifacts(t *testing.T) {
+	workflow := readSecurityWorkflow(t)
+	reportJob, ok := workflow.Jobs["security-report"]
+	if !ok {
+		t.Fatal("security workflow has no security-report job")
+	}
+	if reportJob.Permissions["actions"] != "read" || len(reportJob.Permissions) != 1 {
+		t.Errorf("security-report permissions = %v, want minimal {actions: read}", reportJob.Permissions)
+	}
+
+	type uploadedArtifact struct {
+		jobName      string
+		artifactName string
+		filePath     string
+	}
+	var uploads []uploadedArtifact
+	for _, needJobName := range reportJob.Needs {
+		needJob, exists := workflow.Jobs[needJobName]
+		if !exists {
+			t.Errorf("security-report needs unknown job %q", needJobName)
+			continue
+		}
+		for _, step := range needJob.Steps {
+			if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+				uploads = append(uploads, uploadedArtifact{
+					jobName:      needJobName,
+					artifactName: step.With["name"],
+					filePath:     step.With["path"],
+				})
+			}
+		}
+	}
+	if len(uploads) == 0 {
+		t.Fatal("upstream security jobs upload no artifacts")
+	}
+
+	summaryIndex := -1
+	downloadsByArtifact := make(map[string]int)
+	downloadIDByArtifact := make(map[string]string)
+	for index, step := range reportJob.Steps {
+		if strings.HasPrefix(step.Uses, "actions/download-artifact@") {
+			name := step.With["name"]
+			downloadsByArtifact[name] = index
+			downloadIDByArtifact[name] = step.ID
+			if !pinnedActionRef.MatchString(step.Uses) {
+				t.Errorf("download step %q uses %q, want a full 40-char commit SHA pin", step.Name, step.Uses)
+			}
+			if step.ID == "" {
+				t.Errorf("download step %q is missing an id for outcome wiring", step.Name)
+			}
+			if !step.ContinueOnError {
+				t.Errorf("download step %q must set continue-on-error: true", step.Name)
+			}
+			if path := step.With["path"]; path != "" && path != "." {
+				t.Errorf("download step %q path = %q, want workspace root", step.Name, path)
+			}
+		}
+		if strings.Contains(step.Run, "GITHUB_STEP_SUMMARY") {
+			summaryIndex = index
+		}
+	}
+	if summaryIndex < 0 {
+		t.Fatal("security-report has no step writing GITHUB_STEP_SUMMARY")
+	}
+	summaryStep := reportJob.Steps[summaryIndex]
+	if strings.Contains(summaryStep.Run, "grep -c") {
+		t.Error("security-report summary uses fragile grep -c; parse JSON/SARIF with jq instead")
+	}
+
+	envValues := make(map[string]bool, len(summaryStep.Env))
+	for _, value := range summaryStep.Env {
+		envValues[value] = true
+	}
+	for _, upload := range uploads {
+		dlIndex, downloaded := downloadsByArtifact[upload.artifactName]
+		if !downloaded {
+			t.Errorf("security-report never downloads %q (%s) uploaded by %s; add an actions/download-artifact step before the summary", upload.artifactName, upload.filePath, upload.jobName)
+			continue
+		}
+		if dlIndex > summaryIndex {
+			t.Errorf("download step for %q runs at %d after summary step %d", upload.artifactName, dlIndex, summaryIndex)
+		}
+		if !strings.Contains(summaryStep.Run, upload.filePath) {
+			t.Errorf("security-report summary never references downloaded file %q from %s", upload.filePath, upload.artifactName)
+		}
+		wantOutcome := "${{ steps." + downloadIDByArtifact[upload.artifactName] + ".outcome }}"
+		if !envValues[wantOutcome] {
+			t.Errorf("summary env does not pass download outcome %q for %s", wantOutcome, upload.artifactName)
+		}
+		wantJobResult := "${{ needs." + upload.jobName + ".result }}"
+		if !envValues[wantJobResult] {
+			t.Errorf("summary env does not pass upstream job result %q for %s", wantJobResult, upload.jobName)
+		}
+	}
+}
+
 var pinnedActionRef = regexp.MustCompile(`@[0-9a-f]{40}$`)
 
 const govulncheckDownloadID = "govulncheck-log"
@@ -441,5 +543,144 @@ func TestSecurityReportClassifiesGovulncheckResult(t *testing.T) {
 				t.Fatalf("Go Vulnerability Check line = %q, want prefix %q", line, test.want)
 			}
 		})
+	}
+}
+
+func TestSecurityReportClassifiesJSONAndSARIFScanners(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the summary runs in the Linux Security workflow")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is unavailable")
+	}
+	if _, jqErr := exec.LookPath("jq"); jqErr != nil {
+		t.Skip("jq is unavailable")
+	}
+	script := strings.ReplaceAll(govulncheckSummaryStep(t).Run, "${{ github.repository }}", "owner/repo")
+	if strings.Contains(script, "${{") {
+		t.Fatalf("summary script uses an expression the test does not substitute:\n%s", script)
+	}
+
+	const (
+		cleanSARIF       = `{"runs":[{"tool":{"driver":{"rules":[{"id":"r1","defaultConfiguration":{"level":"error"}}]}},"results":[]}]}`
+		findingSARIF     = `{"runs":[{"results":[{"ruleId":"secret-1"},{"ruleId":"secret-2"}]}]}`
+		cleanGosecJSON   = `{"Issues":[]}`
+		findingGosecJSON = `{"Issues":[{"severity":"HIGH","rule_id":"G101"}]}`
+		actionsCancelled = "cancelled" //nolint:misspell // GitHub Actions spells this job result value with two Ls.
+	)
+
+	scanners := []struct {
+		heading     string
+		file        string
+		downloadEnv string
+		resultEnv   string
+		cleanBody   string
+		findingBody string
+		wantClean   string
+		wantFinding string
+		wantMissing string
+		wantUnavail string
+		wantCancel  string
+		wantFailed0 string
+	}{
+		{
+			heading:     "Secret Scanning",
+			file:        "results.sarif",
+			downloadEnv: "GITLEAKS_DOWNLOAD",
+			resultEnv:   "SECRET_SCANNING_RESULT",
+			cleanBody:   cleanSARIF,
+			findingBody: findingSARIF,
+			wantClean:   "- Leaks detected: 0\n✓ No secrets detected",
+			wantFinding: "- Leaks detected: 2\n⚠️ Secrets detected - review gitleaks-results artifact",
+			wantMissing: "⚠️ gitleaks-results report unavailable (Secret Scanning: failure)",
+			wantUnavail: "⚠️ gitleaks-results report unreadable (Secret Scanning: success)",
+			wantCancel:  "⚠️ Secret Scanning " + actionsCancelled + " - no verdict",
+			wantFailed0: "- Leaks detected: 0\n⚠️ Secret Scanning reported failure with 0 parsed findings",
+		},
+		{
+			heading:     "Go Security Analysis (gosec)",
+			file:        "gosec-results.json",
+			downloadEnv: "GOSEC_DOWNLOAD",
+			resultEnv:   "GOSEC_RESULT",
+			cleanBody:   cleanGosecJSON,
+			findingBody: findingGosecJSON,
+			wantClean:   "- Issues found: 0\n✓ No security issues detected",
+			wantFinding: "- Issues found: 1\n⚠️ Security issues found - view SARIF in GitHub Security tab",
+			wantMissing: "⚠️ gosec-results report unavailable (Go Security Analysis: failure)",
+			wantUnavail: "⚠️ gosec-results report unreadable (Go Security Analysis: success)",
+			wantCancel:  "⚠️ Go Security Analysis " + actionsCancelled + " - no verdict",
+			wantFailed0: "- Issues found: 0\n⚠️ Go Security Analysis reported failure with 0 parsed findings",
+		},
+		{
+			heading:     "Vulnerability Scanning (Trivy)",
+			file:        "trivy-results.sarif",
+			downloadEnv: "TRIVY_DOWNLOAD",
+			resultEnv:   "TRIVY_RESULT",
+			cleanBody:   cleanSARIF,
+			findingBody: findingSARIF,
+			wantClean:   "- Issues found: 0\n✓ No vulnerabilities detected",
+			wantFinding: "- Issues found: 2\n⚠️ Vulnerabilities detected - view SARIF in GitHub Security tab",
+			wantMissing: "⚠️ trivy-results report unavailable (Vulnerability Scanning: failure)",
+			wantUnavail: "⚠️ trivy-results report unreadable (Vulnerability Scanning: success)",
+			wantCancel:  "⚠️ Vulnerability Scanning " + actionsCancelled + " - no verdict",
+			wantFailed0: "- Issues found: 0\n⚠️ Vulnerability Scanning reported failure with 0 parsed findings",
+		},
+	}
+
+	for _, scanner := range scanners {
+		cases := []struct {
+			name      string
+			download  string
+			jobResult string
+			body      string
+			writeFile bool
+			want      string
+		}{
+			{name: "clean", download: "success", jobResult: "success", body: scanner.cleanBody, writeFile: true, want: scanner.wantClean},
+			{name: "findings", download: "success", jobResult: "failure", body: scanner.findingBody, writeFile: true, want: scanner.wantFinding},
+			{name: "missing artifact", download: "failure", jobResult: "failure", want: scanner.wantMissing},
+			{name: "malformed json", download: "success", jobResult: "success", body: "{not-json", writeFile: true, want: scanner.wantUnavail},
+			{name: "canceled job", download: "success", jobResult: actionsCancelled, body: scanner.cleanBody, writeFile: true, want: scanner.wantCancel},
+			{name: "failed job with zero findings", download: "success", jobResult: "failure", body: scanner.cleanBody, writeFile: true, want: scanner.wantFailed0},
+		}
+		for _, tc := range cases {
+			t.Run(scanner.heading+"/"+tc.name, func(t *testing.T) {
+				directory := t.TempDir()
+				if tc.writeFile {
+					if err := os.WriteFile(filepath.Join(directory, scanner.file), []byte(tc.body), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				summaryPath := filepath.Join(t.TempDir(), "summary.md")
+				command := exec.CommandContext(t.Context(), bash, "-e", "-c", script) // #nosec G204 -- test runs the repository workflow script
+				command.Dir = directory
+				command.Env = append(os.Environ(),
+					"GITHUB_STEP_SUMMARY="+summaryPath,
+					"GITLEAKS_DOWNLOAD=failure",
+					"SECRET_SCANNING_RESULT=failure",
+					"GOSEC_DOWNLOAD=failure",
+					"GOSEC_RESULT=failure",
+					"TRIVY_DOWNLOAD=failure",
+					"TRIVY_RESULT=failure",
+					"GOVULNCHECK_DOWNLOAD=failure",
+					"DEPENDENCY_AUDIT_RESULT=failure",
+					scanner.downloadEnv+"="+tc.download,
+					scanner.resultEnv+"="+tc.jobResult,
+				)
+				if output, runErr := command.CombinedOutput(); runErr != nil {
+					t.Fatalf("summary script failed: %v\n%s", runErr, output)
+				}
+				summary := readLog(t, summaryPath)
+				_, section, found := strings.Cut(summary, "### "+scanner.heading+"\n")
+				if !found {
+					t.Fatalf("summary missing %q section:\n%s", scanner.heading, summary)
+				}
+				block, _, _ := strings.Cut(section, "\n\n")
+				if !strings.HasPrefix(block, tc.want) {
+					t.Fatalf("%s section = %q, want prefix %q", scanner.heading, block, tc.want)
+				}
+			})
+		}
 	}
 }
