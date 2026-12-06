@@ -81,8 +81,11 @@ jobs:
       - name: Install gotestsum
         run: go install gotest.tools/gotestsum@latest
 
-      - name: Run client race regressions
-        run: go test -race -count=1 -timeout 5m ./internal/client/...
+      - name: Run race detector across concurrent packages
+        run: |
+          set -euo pipefail
+          mapfile -t RACE_PACKAGES < <(go list ./... | grep -v '/internal/secrets$')
+          go test -race -count=1 -timeout 5m "${RACE_PACKAGES[@]}"
 
       - name: Run tests with coverage
         run: |
