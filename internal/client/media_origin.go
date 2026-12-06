@@ -478,7 +478,7 @@ func unconfiguredOriginRefusal(resp *http.Response, requestURL *url.URL) (*http.
 	if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
 		return resp, nil
 	}
-	_ = resp.Body.Close() //nolint:errcheck
+	_ = resp.Body.Close() //nolint:errcheck // discarding refused response body before returning origin error
 	origin, err := requestOriginKey(requestURL)
 	if err != nil {
 		return nil, err

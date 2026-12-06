@@ -1010,3 +1010,13 @@ func TestFilterNoAudio_Empty(t *testing.T) {
 		t.Errorf("expected 0 lectures, got %d", len(filtered))
 	}
 }
+
+func closeResponseBody(t *testing.T, resp *http.Response) {
+	t.Helper()
+	if resp == nil || resp.Body == nil {
+		return
+	}
+	if err := resp.Body.Close(); err != nil {
+		t.Errorf("close response body: %v", err)
+	}
+}

@@ -86,7 +86,7 @@ func TestLoginRejectsOversizedResponseWithoutExposingBody(t *testing.T) {
 	const secretMarker = "oversized-login-response-secret"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, strings.Repeat(secretMarker, int(maxLoginResponseSize)/len(secretMarker)+1)) //nolint:errcheck
+		_, _ = io.WriteString(w, strings.Repeat(secretMarker, int(maxLoginResponseSize)/len(secretMarker)+1)) //nolint:errcheck // client intentionally aborts oversized response
 	}))
 	defer server.Close()
 

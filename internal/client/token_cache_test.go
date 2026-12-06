@@ -206,14 +206,7 @@ func TestTokenCacheAllowsSymlinkedAncestorWithRealImmediateParent(t *testing.T) 
 
 func TestLegacyTokenCacheDefaultRemainsDotToken(t *testing.T) {
 	root := t.TempDir()
-	previous, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	if err := os.Chdir(root); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previous) }) //nolint:errcheck
+	t.Chdir(root)
 
 	if err := (&Client{}).storeToken(&config.Config{}, "legacy-token"); err != nil {
 		t.Fatalf("storeToken() error = %v", err)
@@ -237,25 +230,8 @@ func TestLegacyTokenCacheWorksFromLogicalSymlinkWorkingDirectory(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
-	previousDirectory, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	previousPWD, hadPWD := os.LookupEnv("PWD")
-	t.Cleanup(func() {
-		_ = os.Chdir(previousDirectory) //nolint:errcheck
-		if hadPWD {
-			_ = os.Setenv("PWD", previousPWD) //nolint:errcheck
-		} else {
-			_ = os.Unsetenv("PWD") //nolint:errcheck
-		}
-	})
-	if err := os.Chdir(logicalDirectory); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Setenv("PWD", logicalDirectory); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(logicalDirectory)
+	t.Setenv("PWD", logicalDirectory)
 
 	if err := (&Client{}).storeToken(&config.Config{}, "logical-cwd-token"); err != nil {
 		t.Fatalf("storeToken() from logical symlink cwd error = %v", err)

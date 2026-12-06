@@ -165,7 +165,7 @@ func TestGetAuthorizedWithToken_NilToken(t *testing.T) {
 
 	resp, err := client.GetAuthorizedWithToken(context.Background(), "http://example.com/test", "")
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err != nil {
 		t.Errorf("GetAuthorizedWithToken() with empty token should not error on request creation: %v", err)
@@ -244,7 +244,7 @@ func TestDoRequestWithTokenRequestBuilding(t *testing.T) {
 				t.Errorf("doRequestWithToken() unexpected error: %v", err)
 			}
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			if request == nil {
 				t.Fatal("doRequestWithToken() did not send a request")
@@ -281,7 +281,7 @@ func TestStoreToken_Success(t *testing.T) {
 
 	// Cleanup: remove .token file after test
 	t.Cleanup(func() {
-		_ = os.Remove(".token") //nolint:errcheck
+		_ = os.Remove(".token") //nolint:errcheck // best-effort cleanup if test did not create file
 	})
 }
 
@@ -402,7 +402,7 @@ func TestDoRequestWithToken_Headers(t *testing.T) {
 		t.Errorf("doRequestWithToken() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 }
 
@@ -505,7 +505,9 @@ func TestNewLoginRequest_MarshalError(t *testing.T) {
 
 	// Read body to verify it's valid JSON
 	body, err := io.ReadAll(req.Body)
-	_ = req.Body.Close() //nolint:errcheck
+	if closeErr := req.Body.Close(); closeErr != nil {
+		t.Errorf("req.Body.Close() error: %v", closeErr)
+	}
 	if err != nil {
 		t.Errorf("io.ReadAll() error: %v", err)
 		return

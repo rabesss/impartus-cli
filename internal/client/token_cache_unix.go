@@ -21,7 +21,7 @@ func readTokenCacheFile(path string) ([]byte, error) {
 	if file == nil {
 		return nil, unix.Close(fd)
 	}
-	defer func() { _ = file.Close() }() //nolint:errcheck
+	defer func() { _ = file.Close() }() //nolint:errcheck // read-only file descriptor close
 	info, err := file.Stat()
 	if err != nil {
 		return nil, err

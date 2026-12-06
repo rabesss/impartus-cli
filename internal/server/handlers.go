@@ -269,7 +269,7 @@ func (s *APIServer) websocketHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(websocketReadLimit)
 	if err := conn.SetReadDeadline(time.Now().Add(60 * time.Second)); err != nil {
-		_ = conn.Close() //nolint:errcheck
+		_ = conn.Close() //nolint:errcheck // best-effort close after read deadline error
 		return
 	}
 	conn.SetPongHandler(func(string) error {
@@ -279,7 +279,7 @@ func (s *APIServer) websocketHandler(w http.ResponseWriter, r *http.Request) {
 
 	client := s.wsHub.Register(conn)
 	if client == nil {
-		_ = conn.Close() //nolint:errcheck
+		_ = conn.Close() //nolint:errcheck // best-effort close when hub is at capacity or closed
 		return
 	}
 	defer func() {

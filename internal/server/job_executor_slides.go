@@ -60,7 +60,7 @@ func downloadLectureSlideWithLimit(ctx context.Context, c *client.Client, cfg *c
 	bodyClosed := false
 	defer func() {
 		if !bodyClosed {
-			_ = resp.Body.Close() //nolint:errcheck
+			_ = resp.Body.Close() //nolint:errcheck // explicit Close checks the error on the happy path
 		}
 	}()
 
@@ -81,9 +81,9 @@ func downloadLectureSlideWithLimit(ctx context.Context, c *client.Client, cfg *c
 	partPath := f.Name()
 	removePart := true
 	defer func() {
-		_ = f.Close() //nolint:errcheck
+		_ = f.Close() //nolint:errcheck // explicit Close checks the error on the happy path
 		if removePart {
-			_ = os.Remove(partPath) //nolint:errcheck
+			_ = os.Remove(partPath) //nolint:errcheck // best-effort cleanup on failure
 		}
 	}()
 

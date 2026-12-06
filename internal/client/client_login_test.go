@@ -209,7 +209,10 @@ func TestLoginNeverFollowsCredentialBearingRedirect(t *testing.T) {
 			var targetBody string
 			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				targetRequests++
-				body, _ := io.ReadAll(r.Body) //nolint:errcheck
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Errorf("read redirected body: %v", err)
+				}
 				targetBody = string(body)
 				w.WriteHeader(http.StatusOK)
 			}))
@@ -299,7 +302,9 @@ func TestLoginDoesNotUseHTTPClientCookieJar(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedCookie <- r.Header.Get("Cookie")
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"token":"login-token"}`) //nolint:errcheck
+		if _, err := io.WriteString(w, `{"token":"login-token"}`); err != nil {
+			t.Errorf("write login response: %v", err)
+		}
 	}))
 	defer server.Close()
 

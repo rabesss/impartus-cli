@@ -134,6 +134,11 @@ linters:
     misspell:
       locale: US
 
+    nolintlint:
+      allow-unused: false
+      require-explanation: true
+      require-specific: true
+
     godox:
       keywords:
         - TODO

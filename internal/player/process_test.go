@@ -155,7 +155,7 @@ func TestWaitForEndWaitsForInFlightTerminalHandlerAfterDisconnect(t *testing.T) 
 
 	clientConnection, peerConnection := net.Pipe()
 	t.Cleanup(func() {
-		_ = peerConnection.Close() //nolint:errcheck
+		_ = peerConnection.Close() //nolint:errcheck // pipe may already be closed by peer
 	})
 	handlerStarted := make(chan struct{})
 	releaseHandler := make(chan struct{})
@@ -202,7 +202,7 @@ func TestWaitForEndWaitsForInFlightTerminalHandlerAfterDisconnect(t *testing.T) 
 func TestWaitForEndPreservesInFlightFailureWhenCancellationClosesIPC(t *testing.T) {
 	clientConnection, peerConnection := net.Pipe()
 	t.Cleanup(func() {
-		_ = peerConnection.Close() //nolint:errcheck
+		_ = peerConnection.Close() //nolint:errcheck // pipe may already be closed by peer
 	})
 	handlerStarted := make(chan struct{})
 	releaseHandler := make(chan struct{})
@@ -250,7 +250,7 @@ func TestWaitForEndPreservesInFlightFailureWhenCancellationClosesIPC(t *testing.
 func TestWaitForEndCancellationClosesIPCAndDrainsInFlightFailure(t *testing.T) {
 	clientConnection, peerConnection := net.Pipe()
 	t.Cleanup(func() {
-		_ = peerConnection.Close() //nolint:errcheck
+		_ = peerConnection.Close() //nolint:errcheck // pipe may already be closed by peer
 	})
 	handlerStarted := make(chan struct{})
 	releaseHandler := make(chan struct{})

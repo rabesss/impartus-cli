@@ -32,7 +32,7 @@ func TestGetAuthorizedWithTokenWithholdsBase64BearerFromUnconfiguredOrigin(t *te
 				rawURL := "https://media.example.test/seg.ts?" + signing + "&x=" + url.QueryEscape(encoded) + "&keep=1"
 				resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), rawURL, token, "https://api.example.test")
 				if resp != nil {
-					_ = resp.Body.Close() //nolint:errcheck
+					closeResponseBody(t, resp)
 				}
 				if err != nil {
 					t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
@@ -53,7 +53,7 @@ func TestGetAuthorizedWithTokenWithholdsBase64BearerFromUnconfiguredOrigin(t *te
 				rawURL := "https://media.example.test/" + url.PathEscape(encoded) + "/seg.ts"
 				resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), rawURL, token, "https://api.example.test")
 				if resp != nil {
-					_ = resp.Body.Close() //nolint:errcheck
+					closeResponseBody(t, resp)
 				}
 				if err == nil || !errors.Is(err, ErrMediaOrigin) {
 					t.Fatalf("GetAuthorizedWithTokenForOrigins(%q) error = %v, want ErrMediaOrigin", rawURL, err)

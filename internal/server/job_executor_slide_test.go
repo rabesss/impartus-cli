@@ -29,7 +29,7 @@ func TestDownloadLectureSlideLimitAndAtomicReplacement(t *testing.T) {
 		{
 			name: "exact limit replaces final atomically",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(w, "12345678") //nolint:errcheck
+				_, _ = io.WriteString(w, "12345678") //nolint:errcheck // test server response write; client may abort oversized body
 			},
 			wantContent: "12345678",
 			wantMode:    0o600,
@@ -38,7 +38,7 @@ func TestDownloadLectureSlideLimitAndAtomicReplacement(t *testing.T) {
 			name: "declared oversize preserves final",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Length", "9")
-				_, _ = io.WriteString(w, "123456789") //nolint:errcheck
+				_, _ = io.WriteString(w, "123456789") //nolint:errcheck // test server response write; client may abort oversized body
 			},
 			wantErr:   true,
 			wantLimit: true,
@@ -52,7 +52,7 @@ func TestDownloadLectureSlideLimitAndAtomicReplacement(t *testing.T) {
 					return
 				}
 				flusher.Flush()
-				_, _ = io.WriteString(w, "123456789") //nolint:errcheck
+				_, _ = io.WriteString(w, "123456789") //nolint:errcheck // test server response write; client may abort oversized body
 			},
 			wantErr:   true,
 			wantLimit: true,
@@ -107,7 +107,7 @@ func TestDownloadLectureSlideLimitAndAtomicReplacement(t *testing.T) {
 
 func TestDownloadLectureSlideNewFileUsesReadableMode(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "slide") //nolint:errcheck
+		_, _ = io.WriteString(w, "slide") //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 	downloadDir := t.TempDir()
@@ -134,7 +134,7 @@ func TestDownloadLectureSlideUsesExplicitOriginPolicy(t *testing.T) {
 	var configuredAuthorization string
 	configured := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		configuredAuthorization = r.Header.Get("Authorization")
-		_, _ = io.WriteString(w, "slide") //nolint:errcheck
+		_, _ = io.WriteString(w, "slide") //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer configured.Close()
 
@@ -184,7 +184,7 @@ func TestDownloadLectureSlideUsesCanonicalEndpointPath(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer slide-token" {
 			t.Errorf("Authorization = %q, want bearer token", r.Header.Get("Authorization"))
 		}
-		_, _ = io.WriteString(w, "slide") //nolint:errcheck
+		_, _ = io.WriteString(w, "slide") //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 
@@ -236,7 +236,7 @@ func TestDownloadLectureSlideSanitizesNonUnauthorizedResponseBody(t *testing.T) 
 		"Cookie: session=slide-body-cookie-secret\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, body) //nolint:errcheck
+		_, _ = io.WriteString(w, body) //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 
@@ -268,7 +268,7 @@ func TestDownloadLectureSlideOmitsOversizedErrorBodyBeforeRedaction(t *testing.T
 	body := strings.Repeat("prefix ", 70) + "unknown=" + token + " trailing diagnostic"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, body) //nolint:errcheck
+		_, _ = io.WriteString(w, body) //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 
@@ -293,7 +293,7 @@ func TestDownloadLectureSlideRedactsTokenPrefixWithinBodyCap(t *testing.T) {
 	prefix := token[:maxSlideErrorBodySize-1]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, prefix) //nolint:errcheck
+		_, _ = io.WriteString(w, prefix) //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 
@@ -454,7 +454,7 @@ func (b *closeErrorSlideBody) Read(p []byte) (int, error) {
 }
 
 func (b *closeErrorSlideBody) Close() error {
-	_ = b.Reader.Close() //nolint:errcheck
+	_ = b.Reader.Close() //nolint:errcheck // wrapper returns injected close error instead
 	if b.Err != nil {
 		return b.Err
 	}
@@ -474,7 +474,7 @@ func TestDownloadLectureSlideKeepsErrorBodyForLongToken(t *testing.T) {
 	token := strings.Repeat("placeholder-jwt-segment-", 38)[:900]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, body) //nolint:errcheck
+		_, _ = io.WriteString(w, body) //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 
@@ -499,7 +499,7 @@ func TestDownloadLectureSlideOmitsEncodedPartialToken(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, `{"error":"`+body.String()+`"}`) //nolint:errcheck
+		_, _ = io.WriteString(w, `{"error":"`+body.String()+`"}`) //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 

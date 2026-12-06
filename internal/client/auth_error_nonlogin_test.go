@@ -202,7 +202,7 @@ func TestMediaRefusalAfterRedirectNamesTheRespondingOrigin(t *testing.T) {
 				context.Background(), start.URL+"/start/master.m3u8?Expires=1", "request-token", cdn.URL,
 			)
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			assertUnconfiguredOriginRefusal(t, err, start.URL, status, "/start", "/cdn-path", "Expires", "Signature", bodyMarker)
 			var originErr *UnconfiguredMediaOriginError
@@ -219,7 +219,7 @@ func TestMediaRefusalAfterRedirectNamesTheRespondingOrigin(t *testing.T) {
 				context.Background(), start.URL+"/same-origin", "request-token", cdn.URL,
 			)
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			assertUnconfiguredOriginRefusal(t, err, start.URL, status, "/same-origin", "/cdn-path", "Signature", bodyMarker)
 			if !errors.As(err, &originErr) || originErr.RespondingOrigin != "" || strings.Contains(err.Error(), cdn.URL) {

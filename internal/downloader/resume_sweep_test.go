@@ -52,7 +52,11 @@ func TestSweepResumeWorkspaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = lock.Close() }() //nolint:errcheck
+	defer func() {
+		if closeErr := lock.Close(); closeErr != nil {
+			t.Errorf("close lock: %v", closeErr)
+		}
+	}()
 
 	var logs strings.Builder
 	d := NewWithDiagnosticWriter(nil, nil, &logs)
@@ -99,7 +103,11 @@ func TestDiscardWorkspaceEmptiesItWhenRenameFails(t *testing.T) {
 	if chmodErr := os.Chmod(base, 0o500); chmodErr != nil { // renames in base now fail
 		t.Fatal(chmodErr)
 	}
-	t.Cleanup(func() { _ = os.Chmod(base, 0o700) }) //nolint:errcheck
+	t.Cleanup(func() {
+		if restoreErr := os.Chmod(base, 0o700); restoreErr != nil {
+			t.Errorf("restore base permissions: %v", restoreErr)
+		}
+	})
 
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -114,7 +122,9 @@ func TestDiscardWorkspaceEmptiesItWhenRenameFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lock still held after discard: %v", err)
 	}
-	_ = relock.Close() //nolint:errcheck
+	if closeErr := relock.Close(); closeErr != nil {
+		t.Errorf("close relock: %v", closeErr)
+	}
 }
 
 func slicesEqual(a, b []string) bool {

@@ -214,7 +214,9 @@ func TestSanitizeUpstreamErrPreservesClientSanitizedNetworkMetadata(t *testing.T
 			})}, nil)
 			response, err := apiClient.GetAuthorizedWithToken(t.Context(), "https://api.example.test/subjects", "request-token")
 			if response != nil {
-				_ = response.Body.Close() //nolint:errcheck
+				if closeErr := response.Body.Close(); closeErr != nil {
+					t.Errorf("close response body: %v", closeErr)
+				}
 			}
 			if err == nil {
 				t.Fatal("GetAuthorizedWithToken() error = nil, want network failure")

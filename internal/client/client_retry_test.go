@@ -54,14 +54,14 @@ func (s *scriptedRetryServer) serve(w http.ResponseWriter, r *http.Request) {
 	if status != http.StatusOK {
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, "upstream unavailable token="+retryTestToken) //nolint:errcheck
+		_, _ = io.WriteString(w, "upstream unavailable token="+retryTestToken) //nolint:errcheck // test server response write
 		return
 	}
 	switch r.URL.Path {
 	case "/fetchvideo":
-		_, _ = io.WriteString(w, s.server.URL+retryTestStream+"\n") //nolint:errcheck
+		_, _ = io.WriteString(w, s.server.URL+retryTestStream+"\n") //nolint:errcheck // test server response write
 	case retryTestStream:
-		_, _ = io.WriteString(w, retryTestPlaylist) //nolint:errcheck
+		_, _ = io.WriteString(w, retryTestPlaylist) //nolint:errcheck // test server response write
 	default:
 		http.NotFound(w, r)
 	}

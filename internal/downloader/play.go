@@ -140,7 +140,7 @@ func (d *Downloader) StartPlaybackStream(ctx context.Context, playlist client.Pa
 
 	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok {
-		_ = listener.Close() //nolint:errcheck
+		_ = listener.Close() //nolint:errcheck // best-effort cleanup after unexpected listener address type
 		return PlaybackStream{}, fmt.Errorf("failed to assert net.Addr to *net.TCPAddr")
 	}
 	port := tcpAddr.Port
@@ -163,7 +163,7 @@ func (d *Downloader) StartPlaybackStream(ctx context.Context, playlist client.Pa
 	}
 
 	go func() {
-		_ = server.Serve(listener) //nolint:errcheck
+		_ = server.Serve(listener) //nolint:errcheck // returns http.ErrServerClosed on normal Cleanup shutdown
 	}()
 
 	var cleanupOnce sync.Once
@@ -171,8 +171,8 @@ func (d *Downloader) StartPlaybackStream(ctx context.Context, playlist client.Pa
 		cleanupOnce.Do(func() {
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = server.Shutdown(shutdownCtx) //nolint:errcheck
-			_ = listener.Close()             //nolint:errcheck
+			_ = server.Shutdown(shutdownCtx) //nolint:errcheck // best-effort shutdown of local playback server
+			_ = listener.Close()             //nolint:errcheck // idempotent close if Shutdown already closed listener
 			keyStore.close()
 		})
 	}
@@ -215,7 +215,7 @@ func (d *Downloader) handleMaster(playlist client.ParsedPlaylist, port int, toke
 			_, _ = fmt.Fprintf(&sb, "#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%s,NAME=\"Right View\"\nhttp://127.0.0.1:%d/%s/right.m3u8\n", bandwidth, resolution, port, token)
 		}
 
-		_, _ = w.Write([]byte(sb.String())) //nolint:errcheck
+		_, _ = w.Write([]byte(sb.String())) //nolint:errcheck // local player may disconnect mid-playlist response
 	}
 }
 
@@ -233,14 +233,14 @@ func (d *Downloader) hasPlayableViews(playlist client.ParsedPlaylist) bool {
 func (d *Downloader) handleLeft(playlist client.ParsedPlaylist, port int, token string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		_, _ = w.Write([]byte(buildLocalM3U8("left", playlist.FirstViewURLs, playlist.FirstDurations, port, token))) //nolint:errcheck
+		_, _ = w.Write([]byte(buildLocalM3U8("left", playlist.FirstViewURLs, playlist.FirstDurations, port, token))) //nolint:errcheck // local player may disconnect mid-playlist response
 	}
 }
 
 func (d *Downloader) handleRight(playlist client.ParsedPlaylist, port int, token string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		_, _ = w.Write([]byte(buildLocalM3U8("right", playlist.SecondViewURLs, playlist.SecondDurations, port, token))) //nolint:errcheck
+		_, _ = w.Write([]byte(buildLocalM3U8("right", playlist.SecondViewURLs, playlist.SecondDurations, port, token))) //nolint:errcheck // local player may disconnect mid-playlist response
 	}
 }
 
@@ -272,7 +272,7 @@ func (d *Downloader) handleSegment(playlist client.ParsedPlaylist, keyStore *pla
 			http.Error(w, "failed to fetch upstream segment", http.StatusBadGateway)
 			return
 		}
-		defer resp.Body.Close() //nolint:errcheck
+		defer resp.Body.Close() //nolint:errcheck // best-effort close of upstream segment response body
 
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			failures.report(ErrPlaybackAuthorization)
@@ -313,7 +313,7 @@ func (d *Downloader) handleSegment(playlist client.ParsedPlaylist, keyStore *pla
 
 		w.Header().Set("Content-Type", "video/MP2T")
 		w.Header().Set("Content-Length", strconv.Itoa(len(decryptedBytes)))
-		_, _ = w.Write(decryptedBytes) //nolint:errcheck
+		_, _ = w.Write(decryptedBytes) //nolint:errcheck // local player may seek or close mid-segment response
 	}
 }
 

@@ -82,7 +82,7 @@ func TestGetAuthorizedForwardsLargeURLComponentsToUnconfiguredOrigin(t *testing.
 			if err != nil {
 				t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 			}
-			_ = resp.Body.Close() //nolint:errcheck
+			closeResponseBody(t, resp)
 			var got *http.Request
 			select {
 			case got = <-seen:
@@ -104,7 +104,7 @@ func TestGetAuthorizedStillRefusesLargePathCarryingToken(t *testing.T) {
 	rawURL := "https://media.example.test/" + strings.Repeat("a", 70*1024) + "/" + largeURLTestToken + "/seg.ts"
 	resp, err := New(&http.Client{Transport: transport}, nil).GetAuthorizedWithTokenForOrigins(context.Background(), rawURL, largeURLTestToken, "https://api.example.test")
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil {
 		t.Fatal("GetAuthorizedWithTokenForOrigins() error = nil, want a refusal for a token-carrying path")
@@ -127,7 +127,7 @@ func TestGetAuthorizedRefusesLargePathCarryingMarkerSpelledToken(t *testing.T) {
 	rawURL := server.URL + "/" + strings.Repeat("a", 70*1024) + "/" + token + "/seg.ts"
 	resp, err := New(server.Client(), nil).GetAuthorizedWithTokenForOrigins(context.Background(), rawURL, token, "https://api.example.test")
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil || sent.Load() {
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v, sent = %v; want a refusal before sending", err, sent.Load())

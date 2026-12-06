@@ -76,16 +76,11 @@ func TestGetDoctorReportKeepsPermissionDeniedConfigStructured(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workingDirectory, "config.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	previous, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(workingDirectory); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(workingDirectory)
 	t.Cleanup(func() {
-		_ = os.Chmod(workingDirectory, 0o700) //nolint:errcheck
-		_ = os.Chdir(previous)                //nolint:errcheck
+		if err := os.Chmod(workingDirectory, 0o700); err != nil {
+			t.Errorf("restore working directory permissions: %v", err)
+		}
 	})
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
 	if err := os.Chmod(workingDirectory, 0o000); err != nil {

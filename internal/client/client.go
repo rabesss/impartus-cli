@@ -218,7 +218,7 @@ func (c *Client) GetCourses(ctx context.Context, cfg *config.Config) (Courses, e
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }() //nolint:errcheck
+	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // best-effort close of read-only HTTP response body
 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("subjects request failed with status %d: %w", resp.StatusCode, &AuthenticationError{
@@ -274,7 +274,7 @@ func (c *Client) GetLectures(ctx context.Context, cfg *config.Config, course Cou
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }() //nolint:errcheck
+	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // best-effort close of read-only HTTP response body
 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("lectures request failed with status %d: %w", resp.StatusCode, &AuthenticationError{
@@ -408,8 +408,9 @@ func (c *Client) getPlaylistWithPolicy(ctx context.Context, streamURL, token str
 	if err != nil {
 		return ParsedPlaylist{}, err
 	}
+	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // best-effort close of read-only HTTP response body
+
 	if resp.StatusCode == http.StatusUnauthorized {
-		_ = resp.Body.Close() //nolint:errcheck
 		return ParsedPlaylist{}, fmt.Errorf("playlist request failed with status %d: %w", resp.StatusCode, &AuthenticationError{
 			Operation:  "playlist",
 			StatusCode: resp.StatusCode,
@@ -417,7 +418,6 @@ func (c *Client) getPlaylistWithPolicy(ctx context.Context, streamURL, token str
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, readErr := readSanitizedErrorBody(resp.Body, token)
-		_ = resp.Body.Close() //nolint:errcheck
 		if readErr != nil {
 			return ParsedPlaylist{}, retry.NewStatusError(resp, time.Now(), fmt.Errorf("playlist request failed with status %d and unreadable body: %w", resp.StatusCode, readErr))
 		}
@@ -426,7 +426,6 @@ func (c *Client) getPlaylistWithPolicy(ctx context.Context, streamURL, token str
 
 	body, readErr := readResponseBodyWithLimit(resp.Body, maxPlaylistResponseSize)
 	if readErr != nil {
-		_ = resp.Body.Close() //nolint:errcheck
 		if errors.Is(readErr, errResponseSizeLimit) {
 			return ParsedPlaylist{}, fmt.Errorf("playlist response exceeds max size %d bytes", maxPlaylistResponseSize)
 		}
@@ -442,7 +441,6 @@ func (c *Client) getPlaylistWithPolicy(ctx context.Context, streamURL, token str
 		playlistBaseURL = resp.Request.URL.String()
 	}
 	parsed, parseErr := parsePlaylist(scanner, playlistBaseURL, lecture.TTID, lecture.Topic, lecture.SeqNo)
-	_ = resp.Body.Close() //nolint:errcheck
 	if parseErr != nil {
 		return ParsedPlaylist{}, fmt.Errorf("parse playlist for lecture %d (%s): %w", lecture.TTID, lecture.Topic, parseErr)
 	}

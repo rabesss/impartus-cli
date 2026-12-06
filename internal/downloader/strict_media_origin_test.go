@@ -168,7 +168,11 @@ func TestPlaybackStreamStrictMediaOriginsReportsRefusedSegmentOrigin(t *testing.
 	if err != nil {
 		t.Fatalf("request segment: %v", err)
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Errorf("close response body: %v", closeErr)
+		}
+	}()
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusBadGateway)
 	}
@@ -269,7 +273,11 @@ func TestPlaybackStreamStrictMediaOriginsReportsWithheldBearerOrigin(t *testing.
 	if err != nil {
 		t.Fatalf("request segment: %v", err)
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Errorf("close response body: %v", closeErr)
+		}
+	}()
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusBadGateway)
 	}
