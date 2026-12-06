@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -459,37 +460,67 @@ func loadResolved(path string, validate func(*Config) error) (*Config, error) {
 	return cfg, nil
 }
 
-func applyEnvOverrides(cfg *Config) error {
-	applyStringEnv("IMPARTUS_USERNAME", &cfg.Username)
-	applyStringEnv("IMPARTUS_PASSWORD", &cfg.Password)
-	applyStringEnv("IMPARTUS_BASE_URL", &cfg.BaseURL)
-	applyStringSliceEnv("IMPARTUS_MEDIA_ORIGINS", &cfg.MediaOrigins)
-	applyStringEnv("IMPARTUS_QUALITY", &cfg.Quality)
-	applyStringEnv("IMPARTUS_VIEWS", &cfg.Views)
-	applyStringEnv("IMPARTUS_DOWNLOAD_LOCATION", &cfg.DownloadLocation)
-	applyStringEnv("IMPARTUS_TOKEN_CACHE", &cfg.TokenCachePath)
-	applyStringEnv("IMPARTUS_TEMP_DIR", &cfg.TempDirLocation)
-	applyStringEnv("IMPARTUS_TEMP_DIR_LOCATION", &cfg.TempDirLocation)
-	applyStringEnv("IMPARTUS_AUDIO_FORMAT", &cfg.AudioFormat)
-	applyStringEnv("IMPARTUS_HTTP_TIMEOUT", &cfg.HTTPTimeout)
-	applyStringEnv("IMPARTUS_RETRY_BUDGET", &cfg.RetryBudget)
-	applyStringEnv("IMPARTUS_LISTEN_ADDR", &cfg.ListenAddr)
-	for _, apply := range []func() error{
-		func() error { return applyBoolEnv("IMPARTUS_STRICT_MEDIA_ORIGINS", &cfg.StrictMediaOrigins) },
-		func() error { return applyBoolEnv("IMPARTUS_AUDIO_ONLY", &cfg.AudioOnly) },
-		func() error { return applyBoolEnv("IMPARTUS_SLIDES", &cfg.Slides) },
-		func() error { return applyBoolEnv("IMPARTUS_SKIP_NO_AUDIO", &cfg.SkipNoAudio) },
-		func() error { return applyBoolEnv("IMPARTUS_ALLOW_REMOTE_ACCESS", &cfg.AllowRemoteAccess) },
-		func() error { return applyBoolEnv("IMPARTUS_ENABLE_PIPELINE", &cfg.EnablePipeline) },
-		func() error { return applyBoolEnv("IMPARTUS_ENABLE_JITTER", &cfg.EnableJitter) },
-		func() error { return applyBoolEnv("IMPARTUS_PROGRESS_TRACKING_ENABLED", &cfg.ProgressTracking.Enabled) },
-		func() error { return applyIntEnv("IMPARTUS_NUM_WORKERS", &cfg.NumWorkers) },
-		func() error { return applyFloatEnv("IMPARTUS_RATE_LIMIT", &cfg.RateLimit) },
-		func() error { return applyFloatEnv("IMPARTUS_API_RATE_LIMIT", &cfg.APIRateLimit) },
-	} {
-		if err := apply(); err != nil {
-			return err
+type envBinding struct {
+	name  string
+	apply func(*Config, string, string) error
+}
+
+var coreEnvBindings = []envBinding{
+	{name: "IMPARTUS_USERNAME", apply: stringEnv(func(cfg *Config) *string { return &cfg.Username })},
+	{name: "IMPARTUS_PASSWORD", apply: stringEnv(func(cfg *Config) *string { return &cfg.Password })},
+	{name: "IMPARTUS_BASE_URL", apply: stringEnv(func(cfg *Config) *string { return &cfg.BaseURL })},
+	{name: "IMPARTUS_MEDIA_ORIGINS", apply: stringSliceEnv(func(cfg *Config) *[]string { return &cfg.MediaOrigins })},
+	{name: "IMPARTUS_QUALITY", apply: stringEnv(func(cfg *Config) *string { return &cfg.Quality })},
+	{name: "IMPARTUS_VIEWS", apply: stringEnv(func(cfg *Config) *string { return &cfg.Views })},
+	{name: "IMPARTUS_DOWNLOAD_LOCATION", apply: stringEnv(func(cfg *Config) *string { return &cfg.DownloadLocation })},
+	{name: "IMPARTUS_TOKEN_CACHE", apply: stringEnv(func(cfg *Config) *string { return &cfg.TokenCachePath })},
+	{name: "IMPARTUS_TEMP_DIR", apply: stringEnv(func(cfg *Config) *string { return &cfg.TempDirLocation })},
+	{name: "IMPARTUS_TEMP_DIR_LOCATION", apply: stringEnv(func(cfg *Config) *string { return &cfg.TempDirLocation })},
+	{name: "IMPARTUS_AUDIO_FORMAT", apply: stringEnv(func(cfg *Config) *string { return &cfg.AudioFormat })},
+	{name: "IMPARTUS_HTTP_TIMEOUT", apply: stringEnv(func(cfg *Config) *string { return &cfg.HTTPTimeout })},
+	{name: "IMPARTUS_RETRY_BUDGET", apply: stringEnv(func(cfg *Config) *string { return &cfg.RetryBudget })},
+	{name: "IMPARTUS_LISTEN_ADDR", apply: stringEnv(func(cfg *Config) *string { return &cfg.ListenAddr })},
+	{name: "IMPARTUS_STRICT_MEDIA_ORIGINS", apply: boolEnv(func(cfg *Config) *bool { return &cfg.StrictMediaOrigins })},
+	{name: "IMPARTUS_AUDIO_ONLY", apply: boolEnv(func(cfg *Config) *bool { return &cfg.AudioOnly })},
+	{name: "IMPARTUS_SLIDES", apply: boolEnv(func(cfg *Config) *bool { return &cfg.Slides })},
+	{name: "IMPARTUS_SKIP_NO_AUDIO", apply: boolEnv(func(cfg *Config) *bool { return &cfg.SkipNoAudio })},
+	{name: "IMPARTUS_ALLOW_REMOTE_ACCESS", apply: boolEnv(func(cfg *Config) *bool { return &cfg.AllowRemoteAccess })},
+	{name: "IMPARTUS_ENABLE_PIPELINE", apply: boolEnv(func(cfg *Config) *bool { return &cfg.EnablePipeline })},
+	{name: "IMPARTUS_ENABLE_JITTER", apply: boolEnv(func(cfg *Config) *bool { return &cfg.EnableJitter })},
+	{name: "IMPARTUS_PROGRESS_TRACKING_ENABLED", apply: boolEnv(func(cfg *Config) *bool { return &cfg.ProgressTracking.Enabled })},
+	{name: "IMPARTUS_NUM_WORKERS", apply: intEnv(func(cfg *Config) *int { return &cfg.NumWorkers })},
+	{name: "IMPARTUS_RATE_LIMIT", apply: floatEnv(func(cfg *Config) *float64 { return &cfg.RateLimit })},
+	{name: "IMPARTUS_API_RATE_LIMIT", apply: floatEnv(func(cfg *Config) *float64 { return &cfg.APIRateLimit })},
+}
+
+// EnvVarNames returns the sorted list of all IMPARTUS_* environment variables
+// honored by LoadResolved.
+func EnvVarNames() []string {
+	names := make([]string, 0, len(coreEnvBindings)+len(watchEnvBindings))
+	for _, binding := range coreEnvBindings {
+		names = append(names, binding.name)
+	}
+	for _, binding := range watchEnvBindings {
+		names = append(names, binding.name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func applyEnvBindings(cfg *Config, bindings []envBinding) error {
+	for _, binding := range bindings {
+		if value, ok := os.LookupEnv(binding.name); ok {
+			if err := binding.apply(cfg, binding.name, value); err != nil {
+				return err
+			}
 		}
+	}
+	return nil
+}
+
+func applyEnvOverrides(cfg *Config) error {
+	if err := applyEnvBindings(cfg, coreEnvBindings); err != nil {
+		return err
 	}
 	if err := applyWatchEnvOverrides(cfg); err != nil {
 		return err
@@ -522,63 +553,57 @@ func jsonKeyPresent(data []byte, key string) bool {
 	return false
 }
 
-func applyStringEnv(key string, target *string) {
-	if value, ok := os.LookupEnv(key); ok {
-		*target = value
+func stringEnv(target func(*Config) *string) func(*Config, string, string) error {
+	return func(cfg *Config, _ string, value string) error {
+		*target(cfg) = value
+		return nil
 	}
 }
 
-func applyStringSliceEnv(key string, target *[]string) {
-	value, ok := os.LookupEnv(key)
-	if !ok {
-		return
-	}
-	values := make([]string, 0)
-	for _, item := range strings.Split(value, ",") {
-		if item = strings.TrimSpace(item); item != "" {
-			values = append(values, item)
+func stringSliceEnv(target func(*Config) *[]string) func(*Config, string, string) error {
+	return func(cfg *Config, _ string, value string) error {
+		values := make([]string, 0)
+		for _, item := range strings.Split(value, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				values = append(values, item)
+			}
 		}
-	}
-	*target = values
-}
-
-func applyBoolEnv(key string, target *bool) error {
-	value, ok := os.LookupEnv(key)
-	if !ok {
+		*target(cfg) = values
 		return nil
 	}
-	parsed, err := strconv.ParseBool(value)
-	if err != nil {
-		return fmt.Errorf("invalid %s: %w", key, err)
-	}
-	*target = parsed
-	return nil
 }
 
-func applyIntEnv(key string, target *int) error {
-	value, ok := os.LookupEnv(key)
-	if !ok {
+func boolEnv(target func(*Config) *bool) func(*Config, string, string) error {
+	return func(cfg *Config, key, value string) error {
+		parsed, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("invalid %s: %w", key, err)
+		}
+		*target(cfg) = parsed
 		return nil
 	}
-	parsed, err := strconv.Atoi(value)
-	if err != nil {
-		return fmt.Errorf("invalid %s: %w", key, err)
-	}
-	*target = parsed
-	return nil
 }
 
-func applyFloatEnv(key string, target *float64) error {
-	value, ok := os.LookupEnv(key)
-	if !ok {
+func intEnv(target func(*Config) *int) func(*Config, string, string) error {
+	return func(cfg *Config, key, value string) error {
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("invalid %s: %w", key, err)
+		}
+		*target(cfg) = parsed
 		return nil
 	}
-	parsed, err := strconv.ParseFloat(value, 64)
-	if err != nil {
-		return fmt.Errorf("invalid %s: %w", key, err)
+}
+
+func floatEnv(target func(*Config) *float64) func(*Config, string, string) error {
+	return func(cfg *Config, key, value string) error {
+		parsed, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return fmt.Errorf("invalid %s: %w", key, err)
+		}
+		*target(cfg) = parsed
+		return nil
 	}
-	*target = parsed
-	return nil
 }
 
 // OneOf checks if a value is in the allowed set.

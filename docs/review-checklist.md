@@ -56,9 +56,14 @@ strongly recommended; raise them but do not block on minor cases.
 
 ## Config field checklist
 
-When adding/changing a config field, confirm: JSON tag, env override
-(`IMPARTUS_*`), defaulting semantics (does an explicit value survive
-`ApplyDefaults`?), validation in `Validate()`, and a README/sample.config entry.
+`config_contract_test.go` enforces that every `config.Config`, `WatchConfig`,
+and `ProgressConfig` JSON field appears in `sample.config.json` and `README.md`,
+and that every `IMPARTUS_*` override in `internal/config` is registered in
+`config.EnvVarNames()` and documented in `README.md`.
+
+When adding or changing a config field, still review the judgment calls that
+tests cannot infer automatically: defaulting semantics (does an explicit zero
+value survive `ApplyDefaults()`?) and validation bounds in `Validate()`.
 
 ## Complexity budget
 
