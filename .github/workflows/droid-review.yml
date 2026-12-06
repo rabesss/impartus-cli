@@ -13,7 +13,9 @@ jobs:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      # Review only: no write to code. Bot PRs (rabesss-dot) reach this job,
+      # so it must not hold a token that can push. @droid fix needs write.
+      contents: read
       pull-requests: write
       issues: write
       id-token: write
@@ -23,6 +25,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Run Droid Auto Review
         if: github.event.pull_request.head.repo.full_name == github.repository
         uses: Factory-AI/droid-action@main
