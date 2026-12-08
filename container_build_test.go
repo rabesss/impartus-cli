@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -124,14 +125,83 @@ func TestREADMEAndMakefileMatchGoModVersion(t *testing.T) {
 		t.Errorf("README.md requires Go %s+, but go.mod selects go%s; update README.md in the same change", match[1], version)
 	}
 
-	makefile := readRepoFile(t, "Makefile")
+	for _, line := range makefileToolchainOverrides(readRepoFile(t, "Makefile")) {
+		t.Errorf("Makefile:%d overrides Go toolchain selection; go.mod is the single Go version", line)
+	}
+}
+
+func makefileToolchainOverrides(makefile string) (lines []int) {
 	for i, line := range strings.Split(makefile, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+		line = stripMakefileLineComment(line)
+		if strings.Contains(line, "GOTOOLCHAIN") || strings.Contains(line, "GO_TOOLCHAIN") {
+			lines = append(lines, i+1)
+		}
+	}
+	return lines
+}
+
+func stripMakefileLineComment(line string) string {
+	recipe := strings.HasPrefix(line, "\t")
+	if recipe {
+		// Make removes recipe modifiers before handing the command to the shell.
+		line = strings.TrimLeft(line, " \t@+-")
+	}
+
+	var quote byte
+	wordStart := true
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if c == '\\' && quote != '\'' && i+1 < len(line) {
+			i++
+			wordStart = false
 			continue
 		}
-		if strings.Contains(line, "GOTOOLCHAIN") || strings.Contains(line, "GO_TOOLCHAIN") {
-			t.Errorf("Makefile:%d overrides Go toolchain selection; go.mod is the single Go version", i+1)
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
 		}
+		// Make treats quotes literally. In a recipe the shell treats # as a
+		// comment only at the start of an unquoted word.
+		if c == '#' && (!recipe || wordStart) {
+			return line[:i]
+		}
+		if recipe && (c == '\'' || c == '"') {
+			quote = c
+		}
+		wordStart = strings.ContainsRune(" \t;&|()<>", rune(c))
+	}
+	return line
+}
+
+func TestMakefileToolchainOverrides(t *testing.T) {
+	cases := []struct {
+		name     string
+		makefile string
+		want     []int
+	}{
+		{"whole line comment", "  # GOTOOLCHAIN=local", nil},
+		{"inline Make comment", "GOFLAGS ?= # Leave GOTOOLCHAIN selection to go.mod", nil},
+		{"quotes do not protect Make comments", `GOFLAGS := "-v # leave GO_TOOLCHAIN unset"`, nil},
+		{"inline recipe comment", "test:\n\t@go test ./... # GOTOOLCHAIN comes from go.mod", nil},
+		{"recipe comment after modifiers", "test:\n\t@-# GOTOOLCHAIN comes from go.mod", nil},
+		{"Make assignment before comment", "# local settings\nGO_TOOLCHAIN ?= go1.26.11 # temporary", []int{2}},
+		{"exported Make assignment", "export GOTOOLCHAIN := local", []int{1}},
+		{"recipe override before comment", "test:\n\t@GOTOOLCHAIN=local go test ./... # temporary", []int{2}},
+		{"escaped Make hash", `FLAGS := \# $(GO_TOOLCHAIN)`, []int{1}},
+		{"Make hash after escaped backslash", `FLAGS := \\# leave GO_TOOLCHAIN unset`, nil},
+		{"escaped recipe hash", "test:\n\t@printf '%s' \\#; GOTOOLCHAIN=local go test ./...", []int{2}},
+		{"recipe hash inside a word", "test:\n\t@printf '%s' a#b; GOTOOLCHAIN=local go test ./...", []int{2}},
+		{"double quoted recipe hash", "test:\n\t@printf '%s' \"#\"; GOTOOLCHAIN=local go test ./...", []int{2}},
+		{"single quoted recipe hash", "test:\n\t@printf '%s' '#'; GOTOOLCHAIN=local go test ./...", []int{2}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := makefileToolchainOverrides(tc.makefile); !slices.Equal(got, tc.want) {
+				t.Errorf("override lines = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
