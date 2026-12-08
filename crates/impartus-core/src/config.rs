@@ -572,58 +572,18 @@ fn parse_go_bool(name: &str, raw: &str) -> Result<bool> {
 
 /// Parses Go-style duration strings (e.g. `"0s"`, `"500ms"`, `"10m"`, `"1h30m"`, `"24h"`).
 pub fn parse_go_duration(raw: &str) -> Result<Duration> {
-    let invalid = || Error::InvalidConfig(format!("invalid duration: {raw:?}"));
-    let overflow = || Error::InvalidConfig(format!("duration overflow: {raw:?}"));
-    let bytes = raw.trim().as_bytes();
-    if bytes == b"0" {
-        return Ok(Duration::ZERO);
-    }
-    if bytes.is_empty() {
-        return Err(invalid());
-    }
-    let mut i = 0;
-    let mut total_nanos: u64 = 0;
-    while i < bytes.len() {
-        let num_start = i;
-        let mut value: u64 = 0;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            value = value
-                .checked_mul(10)
-                .and_then(|v| v.checked_add(u64::from(bytes[i] - b'0')))
-                .ok_or_else(overflow)?;
-            i += 1;
+    use impartus_pure::DurationError;
+    match impartus_pure::parse_go_duration_nanos(raw.trim().as_bytes()) {
+        Ok(nanos) => Ok(Duration::from_nanos(nanos)),
+        Err(DurationError::Invalid) => {
+            Err(Error::InvalidConfig(format!("invalid duration: {raw:?}")))
         }
-        if i == num_start {
-            return Err(invalid());
+        Err(DurationError::BadUnit) => Err(Error::InvalidConfig(format!(
+            "invalid duration unit in {raw:?}"
+        ))),
+        Err(DurationError::Overflow) => {
+            Err(Error::InvalidConfig(format!("duration overflow: {raw:?}")))
         }
-        let unit_start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        let unit_nanos = go_duration_unit_nanos(&bytes[unit_start..i])
-            .ok_or_else(|| Error::InvalidConfig(format!("invalid duration unit in {raw:?}")))?;
-        total_nanos = value
-            .checked_mul(unit_nanos)
-            .and_then(|nanos| total_nanos.checked_add(nanos))
-            .filter(|&nanos| nanos <= GO_MAX_DURATION_NANOS)
-            .ok_or_else(overflow)?;
-    }
-    Ok(Duration::from_nanos(total_nanos))
-}
-
-/// Go's `time.Duration` is an `int64` nanosecond count.
-const GO_MAX_DURATION_NANOS: u64 = i64::MAX as u64;
-
-fn go_duration_unit_nanos(unit: &[u8]) -> Option<u64> {
-    match unit {
-        b"ns" => Some(1),
-        // "µs" is U+00B5 and "μs" is U+03BC, both accepted by Go.
-        b"us" | [0xc2, 0xb5, b's'] | [0xce, 0xbc, b's'] => Some(1_000),
-        b"ms" => Some(1_000_000),
-        b"s" => Some(1_000_000_000),
-        b"m" => Some(60 * 1_000_000_000),
-        b"h" => Some(3_600 * 1_000_000_000),
-        _ => None,
     }
 }
 

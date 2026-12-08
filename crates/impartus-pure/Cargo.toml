@@ -1,0 +1,13 @@
+[package]
+name = "impartus-pure"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Dependency-free byte helpers (PKCS#7 unpadding, key derivation, Go durations, container magic) kept in google/anneal's verifiable subset."
+
+[dependencies]
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
