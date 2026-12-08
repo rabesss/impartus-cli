@@ -84,7 +84,9 @@ jobs:
       - name: Run race detector across concurrent packages
         run: |
           set -euo pipefail
-          mapfile -t RACE_PACKAGES < <(go list ./... | grep -v '/internal/secrets$')
+          PACKAGE_LIST=$(go list ./...)
+          mapfile -t RACE_PACKAGES < <(printf '%s' "$PACKAGE_LIST" | grep -v '/internal/secrets$')
+          (( ${#RACE_PACKAGES[@]} > 0 )) || { echo "::error::No packages selected for the race detector"; exit 1; }
           go test -race -count=1 -timeout 5m "${RACE_PACKAGES[@]}"
 
       - name: Run tests with coverage
