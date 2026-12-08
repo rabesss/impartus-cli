@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/rabesss/impartus-cli/internal/config"
@@ -126,6 +128,53 @@ func TestGetPlaylistsDoesNotRetryUnauthorized(t *testing.T) {
 			if got := clock.Sleeps(); len(got) != 0 {
 				t.Fatalf("backoff sleeps = %v, want none", got)
 			}
+		})
+	}
+}
+
+type slowClosingPlaylistBody struct {
+	io.Reader
+	closeCalls int
+}
+
+func (b *slowClosingPlaylistBody) Close() error {
+	b.closeCalls++
+	time.Sleep(8 * time.Second)
+	return nil
+}
+
+func TestGetPlaylistMeasuresHTTPDateRetryAfterFollowingBodyClose(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		reader io.Reader
+	}{
+		{"readable body", strings.NewReader("upstream unavailable")},
+		{"unreadable body", iotest.ErrReader(errors.New("body read failed"))},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				body := &slowClosingPlaylistBody{Reader: test.reader}
+				retryAfter := time.Now().Add(10 * time.Second).UTC().Format(http.TimeFormat)
+				transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     http.Header{"Retry-After": {retryAfter}},
+						Body:       body,
+					}, nil
+				})
+				c := New(&http.Client{Transport: transport}, nil)
+				_, err := c.getPlaylist(t.Context(), "https://media.example.test/playlist.m3u8", retryTestToken, Lecture{})
+				var statusErr *retry.StatusError
+				if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusServiceUnavailable {
+					t.Fatalf("getPlaylist() error = %v, want *retry.StatusError 503", err)
+				}
+				if got := statusErr.RetryAfter; got != 2*time.Second {
+					t.Errorf("RetryAfter = %v, want 2s after the 8s close", got)
+				}
+				if body.closeCalls != 1 {
+					t.Errorf("body closed %d times, want 1", body.closeCalls)
+				}
+			})
 		})
 	}
 }

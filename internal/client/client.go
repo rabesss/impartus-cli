@@ -408,7 +408,12 @@ func (c *Client) getPlaylistWithPolicy(ctx context.Context, streamURL, token str
 	if err != nil {
 		return ParsedPlaylist{}, err
 	}
-	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // best-effort close of read-only HTTP response body
+	closed := false
+	defer func() {
+		if !closed {
+			_ = resp.Body.Close() //nolint:errcheck // best-effort close of read-only HTTP response body
+		}
+	}()
 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return ParsedPlaylist{}, fmt.Errorf("playlist request failed with status %d: %w", resp.StatusCode, &AuthenticationError{
@@ -418,6 +423,9 @@ func (c *Client) getPlaylistWithPolicy(ctx context.Context, streamURL, token str
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, readErr := readSanitizedErrorBody(resp.Body, token)
+		// A slow close can consume part of an HTTP-date Retry-After delay.
+		closed = true
+		_ = resp.Body.Close() //nolint:errcheck // status and body-read errors take precedence
 		if readErr != nil {
 			return ParsedPlaylist{}, retry.NewStatusError(resp, time.Now(), fmt.Errorf("playlist request failed with status %d and unreadable body: %w", resp.StatusCode, readErr))
 		}

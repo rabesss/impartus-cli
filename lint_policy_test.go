@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -14,7 +15,9 @@ import (
 )
 
 var (
-	nolintDirectivePattern = regexp.MustCompile(`^//\s*nolint(?::([A-Za-z0-9_,\-]+))?(?:\s+//\s*(.+))?$`)
+	// The golangci-lint filter strips leading slashes and spaces from line comments.
+	nolintCandidatePattern = regexp.MustCompile(`^//[/\s]*nolint`)
+	nolintDirectivePattern = regexp.MustCompile(`^//nolint:([A-Za-z0-9_,\-]+)(?:\s+//\s*(.+))?$`)
 	forbiddenProdLinters   = map[string]bool{
 		"gocyclo":  true,
 		"gocognit": true,
@@ -46,20 +49,7 @@ func TestNolintDirectivesTargetEnabledLintersAndAvoidComplexitySuppressions(t *t
 	}
 
 	fset := token.NewFileSet()
-	err = filepath.WalkDir(".", func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			name := entry.Name()
-			if name == ".git" || name == "ui" || name == "vendor" || strings.HasPrefix(name, ".venv") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") {
-			return nil
-		}
+	err = walkRepositoryGoFiles(".", func(path string) error {
 		file, parseErr := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if parseErr != nil {
 			return parseErr
@@ -67,12 +57,10 @@ func TestNolintDirectivesTargetEnabledLintersAndAvoidComplexitySuppressions(t *t
 		isTest := strings.HasSuffix(path, "_test.go")
 		for _, group := range file.Comments {
 			for _, comment := range group.List {
-				text := strings.TrimSpace(comment.Text)
-				if !strings.HasPrefix(text, "//nolint") && !strings.HasPrefix(text, "// nolint") {
-					continue
+				if violation := nolintViolation(comment.Text, isTest, enabled); violation != "" {
+					pos := fset.Position(comment.Pos())
+					t.Errorf("%s:%d: %q %s", pos.Filename, pos.Line, comment.Text, violation)
 				}
-				pos := fset.Position(comment.Pos())
-				checkNolintComment(t, pos.Filename, pos.Line, text, isTest, enabled)
 			}
 		}
 		return nil
@@ -82,27 +70,121 @@ func TestNolintDirectivesTargetEnabledLintersAndAvoidComplexitySuppressions(t *t
 	}
 }
 
-func checkNolintComment(t *testing.T, path string, line int, text string, isTest bool, enabled map[string]bool) {
-	t.Helper()
+func walkRepositoryGoFiles(root string, visit func(string) error) error {
+	root = filepath.Clean(root)
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			if path == root {
+				return nil
+			}
+			switch entry.Name() {
+			case ".factory", ".git", "vendor", "ui":
+				return filepath.SkipDir
+			}
+			if strings.HasPrefix(entry.Name(), ".venv") {
+				return filepath.SkipDir
+			}
+			// Nested repositories have a .git directory, or a .git file for worktrees.
+			_, err := os.Lstat(filepath.Join(path, ".git"))
+			if err == nil {
+				return filepath.SkipDir
+			}
+			if !os.IsNotExist(err) {
+				return err
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") {
+			return visit(path)
+		}
+		return nil
+	})
+}
 
+func nolintViolation(text string, isTest bool, enabled map[string]bool) string {
+	if !nolintCandidatePattern.MatchString(text) {
+		return ""
+	}
 	match := nolintDirectivePattern.FindStringSubmatch(text)
-	if match == nil || strings.TrimSpace(match[1]) == "" {
-		t.Errorf("%s:%d: %q must name specific enabled linter(s) and explain why (`//nolint:<linter> // reason`)", path, line, text)
-		return
+	if match == nil {
+		return "must name specific enabled linter(s) and explain why (`//nolint:<linter> // reason`)"
 	}
 	if strings.TrimSpace(match[2]) == "" {
-		t.Errorf("%s:%d: %q is missing an explanation (`//nolint:<linter> // reason`)", path, line, text)
+		return "is missing an explanation (`//nolint:<linter> // reason`)"
 	}
-	for _, rawName := range strings.Split(match[1], ",") {
-		name := strings.TrimSpace(rawName)
+	for name := range strings.SplitSeq(match[1], ",") {
 		if name == "" {
-			continue
+			return "contains an empty linter name"
 		}
 		if !enabled[name] {
-			t.Errorf("%s:%d: //nolint:%s targets a linter not enabled in .golangci.yml; remove the dead directive", path, line, name)
+			return fmt.Sprintf("targets linter %q which is not enabled in .golangci.yml", name)
 		}
 		if !isTest && forbiddenProdLinters[name] {
-			t.Errorf("%s:%d: //nolint:%s suppresses complexity in production code; refactor into smaller cohesive helpers instead", path, line, name)
+			return fmt.Sprintf("suppresses %s in production code; refactor into smaller cohesive helpers instead", name)
 		}
+	}
+	return ""
+}
+
+func TestNolintDirectiveSyntax(t *testing.T) {
+	enabled := map[string]bool{"errcheck": true, "gocyclo": true}
+	for _, test := range []struct {
+		comment string
+		want    string
+	}{
+		{"///nolint:gocyclo // reason", "must name specific enabled linter(s)"},
+		{"//  / nolint:gocyclo // reason", "must name specific enabled linter(s)"},
+		{"// nolint:gocyclo // reason", "must name specific enabled linter(s)"},
+		{"//nolint:,, // reason", "contains an empty linter name"},
+		{"//nolint:errcheck, // reason", "contains an empty linter name"},
+		{"//nolint:errcheck,gocyclo // reason", ""},
+		{"/*nolint:gocyclo*/", ""},
+	} {
+		t.Run(test.comment, func(t *testing.T) {
+			got := nolintViolation(test.comment, true, enabled)
+			if (test.want == "" && got != "") || !strings.Contains(got, test.want) {
+				t.Errorf("violation = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestWalkRepositoryGoFilesSkipsLocalToolingAndNestedCheckouts(t *testing.T) {
+	root := t.TempDir()
+	for _, file := range []string{
+		".git",
+		".factory/mission.go",
+		"internal/.factory/fixture.go",
+		"vendor/dependency.go",
+		".venv/tool.go",
+		".venv-desloppify/tool.go",
+		"ui/fixture.go",
+		"checkout/.git/HEAD",
+		"checkout/main.go",
+		"nested/worktree/.git",
+		"nested/worktree/main.go",
+		"internal/tagged_windows.go",
+	} {
+		path := filepath.Join(root, file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("//go:build windows\n\npackage fixture\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var visited []string
+	err := walkRepositoryGoFiles(root, func(path string) error {
+		visited = append(visited, path)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, "internal", "tagged_windows.go"); len(visited) != 1 || visited[0] != want {
+		t.Errorf("visited %v, want [%s]", visited, want)
 	}
 }
