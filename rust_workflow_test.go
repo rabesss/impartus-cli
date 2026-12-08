@@ -104,6 +104,8 @@ func TestRustWorkflowRunsLockedChecks(t *testing.T) {
 		"cargo fmt --all --check",
 		"cargo clippy --all-targets --workspace --locked -- -D warnings",
 		"cargo test --workspace --locked",
+		"cargo clippy --all-targets --workspace --all-features --locked -- -D warnings",
+		"cargo test --workspace --all-features --locked",
 	}
 	for _, command := range required {
 		guard, ok := guards[command]

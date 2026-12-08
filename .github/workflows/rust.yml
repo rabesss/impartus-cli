@@ -81,3 +81,11 @@ jobs:
       - name: cargo test
         if: steps.workspace.outputs.present == 'true'
         run: cargo test --workspace --locked
+
+      - name: cargo clippy (all features)
+        if: steps.workspace.outputs.present == 'true'
+        run: cargo clippy --all-targets --workspace --all-features --locked -- -D warnings
+
+      - name: cargo test (all features)
+        if: steps.workspace.outputs.present == 'true'
+        run: cargo test --workspace --all-features --locked
