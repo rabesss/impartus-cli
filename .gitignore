@@ -115,3 +115,6 @@ query.json
 !crates/
 !crates/**
 /target
+!gui/
+!gui/**
+/gui/target
