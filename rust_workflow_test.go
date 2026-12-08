@@ -24,9 +24,11 @@ type rustWorkflow struct {
 	} `yaml:"on"`
 	Jobs map[string]struct {
 		Steps []struct {
-			Uses string `yaml:"uses"`
-			Run  string `yaml:"run"`
-			If   string `yaml:"if"`
+			ID   string         `yaml:"id"`
+			With map[string]any `yaml:"with"`
+			Uses string         `yaml:"uses"`
+			Run  string         `yaml:"run"`
+			If   string         `yaml:"if"`
 		} `yaml:"steps"`
 	} `yaml:"jobs"`
 }
@@ -51,6 +53,12 @@ func TestRustWorkflowPathFilters(t *testing.T) {
 		"**/Cargo.toml",
 		"**/Cargo.lock",
 		"crates/**",
+		"rust-toolchain",
+		"rust-toolchain.toml",
+		"rustfmt.toml",
+		".rustfmt.toml",
+		"clippy.toml",
+		".clippy.toml",
 	}
 	for _, path := range required {
 		if !slices.Contains(wf.On.PullRequest.Paths, path) {
@@ -76,13 +84,21 @@ func TestRustWorkflowPathFilters(t *testing.T) {
 func TestRustWorkflowRunsLockedChecks(t *testing.T) {
 	_, wf := readRustWorkflow(t)
 
-	var runs []string
+	const workspaceGuard = "steps.workspace.outputs.present == 'true'"
+	guards := map[string]string{}
+	detectsWorkspace := false
 	for _, job := range wf.Jobs {
 		for _, step := range job.Steps {
+			if step.ID == "workspace" && strings.Contains(step.Run, "Cargo.toml") {
+				detectsWorkspace = true
+			}
 			if step.Run != "" {
-				runs = append(runs, strings.TrimSpace(step.Run))
+				guards[strings.TrimSpace(step.Run)] = step.If
 			}
 		}
+	}
+	if !detectsWorkspace {
+		t.Error("Rust workflow needs a step with id \"workspace\" that detects Cargo.toml")
 	}
 	required := []string{
 		"cargo fmt --all --check",
@@ -90,8 +106,28 @@ func TestRustWorkflowRunsLockedChecks(t *testing.T) {
 		"cargo test --workspace --locked",
 	}
 	for _, command := range required {
-		if !slices.Contains(runs, command) {
+		guard, ok := guards[command]
+		if !ok {
 			t.Errorf("Rust workflow does not run %q", command)
+			continue
+		}
+		if guard != workspaceGuard {
+			t.Errorf("%q must be guarded by %q, got %q", command, workspaceGuard, guard)
+		}
+	}
+}
+
+func TestRustWorkflowCheckoutDropsCredentials(t *testing.T) {
+	_, wf := readRustWorkflow(t)
+
+	for name, job := range wf.Jobs {
+		for _, step := range job.Steps {
+			if !strings.HasPrefix(step.Uses, "actions/checkout@") {
+				continue
+			}
+			if step.With["persist-credentials"] != false {
+				t.Errorf("job %s: checkout must set persist-credentials: false so build scripts and tests cannot read the token", name)
+			}
 		}
 	}
 }

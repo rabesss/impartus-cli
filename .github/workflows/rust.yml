@@ -8,9 +8,12 @@ on:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'crates/**'
+      - 'rust-toolchain'
       - 'rust-toolchain.toml'
       - 'rustfmt.toml'
+      - '.rustfmt.toml'
       - 'clippy.toml'
+      - '.clippy.toml'
       - '.cargo/**'
   push:
     branches: [main]
@@ -20,9 +23,12 @@ on:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'crates/**'
+      - 'rust-toolchain'
       - 'rust-toolchain.toml'
       - 'rustfmt.toml'
+      - '.rustfmt.toml'
       - 'clippy.toml'
+      - '.clippy.toml'
       - '.cargo/**'
 
 permissions:
@@ -42,6 +48,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Detect Cargo workspace
         id: workspace
