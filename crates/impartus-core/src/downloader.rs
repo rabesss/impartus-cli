@@ -35,7 +35,7 @@ pub enum DownloadEvent {
         ttid: i64,
     },
     LectureCompleted {
-        manifest: Manifest,
+        manifest: Box<Manifest>,
     },
     LectureFailed {
         ttid: i64,
@@ -43,18 +43,31 @@ pub enum DownloadEvent {
     },
 }
 
+/// One view's chunk set for [`download_view_chunks`].
+pub struct ChunkDownload<'a> {
+    pub chunk_urls: &'a [String],
+    pub aes_key: Option<Arc<Zeroizing<Vec<u8>>>>,
+    pub workspace_dir: &'a Path,
+    pub prefix: &'a str,
+    pub workers: usize,
+    pub ttid: i64,
+}
+
 /// Downloads and decrypts a view's HLS chunks with bounded concurrency (`workers`).
 /// Already-present non-empty chunk files in `workspace_dir` are reused for resume.
 pub async fn download_view_chunks(
     client: &ImpartusClient,
-    chunk_urls: &[String],
-    aes_key: Option<Arc<Zeroizing<Vec<u8>>>>,
-    workspace_dir: &Path,
-    prefix: &str,
-    workers: usize,
-    ttid: i64,
+    request: ChunkDownload<'_>,
     events: Option<mpsc::Sender<DownloadEvent>>,
 ) -> Result<Vec<PathBuf>> {
+    let ChunkDownload {
+        chunk_urls,
+        aes_key,
+        workspace_dir,
+        prefix,
+        workers,
+        ttid,
+    } = request;
     fs::create_dir_all(workspace_dir).await?;
     let concurrency = workers.clamp(1, 12);
     let total = chunk_urls.len();

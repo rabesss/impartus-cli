@@ -419,11 +419,11 @@ pub fn parse_master_playlist(body: &str, base: &Url) -> Result<Vec<StreamInfo>> 
 }
 
 /// Selects a stream matching `quality` (with `audio_only` preferring `"144"` and `"450"` matching `"480"`).
-pub fn select_stream_by_quality<'a>(
-    streams: &'a [StreamInfo],
+pub fn select_stream_by_quality(
+    streams: &[StreamInfo],
     requested: Quality,
     audio_only: bool,
-) -> Result<&'a StreamInfo> {
+) -> Result<&StreamInfo> {
     if streams.is_empty() {
         return Err(Error::NoStreams);
     }
