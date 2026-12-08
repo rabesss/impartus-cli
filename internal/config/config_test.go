@@ -103,6 +103,7 @@ func TestLoadResolvedMediaOriginsUsesEnvironmentOverride(t *testing.T) {
 }
 
 func TestLoadResolvedEmptyMediaOriginsOverrideClearsConfiguredOrigins(t *testing.T) {
+	unsetAllConfigEnv(t)
 	t.Setenv("IMPARTUS_MEDIA_ORIGINS", "")
 	path := writeTempConfig(t, `{
 		"username": "u", "password": "p", "baseUrl": "https://api.example.com",
