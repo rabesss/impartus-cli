@@ -430,9 +430,11 @@ func TestSecurityReportDownloadsAllUploadedArtifacts(t *testing.T) {
 		t.Error("security-report summary uses fragile grep -c; parse JSON/SARIF with jq instead")
 	}
 
-	envValues := make(map[string]bool, len(summaryStep.Env))
-	for _, value := range summaryStep.Env {
-		envValues[value] = true
+	envKeysByArtifact := map[string]struct{ download, result string }{
+		"gitleaks-results":    {"GITLEAKS_DOWNLOAD", "SECRET_SCANNING_RESULT"},
+		"gosec-results":       {"GOSEC_DOWNLOAD", "GOSEC_RESULT"},
+		"trivy-results":       {"TRIVY_DOWNLOAD", "TRIVY_RESULT"},
+		"govulncheck-results": {"GOVULNCHECK_DOWNLOAD", "DEPENDENCY_AUDIT_RESULT"},
 	}
 	for _, upload := range uploads {
 		dlIndex, downloaded := downloadsByArtifact[upload.artifactName]
@@ -446,13 +448,19 @@ func TestSecurityReportDownloadsAllUploadedArtifacts(t *testing.T) {
 		if !strings.Contains(summaryStep.Run, upload.filePath) {
 			t.Errorf("security-report summary never references downloaded file %q from %s", upload.filePath, upload.artifactName)
 		}
-		wantOutcome := "${{ steps." + downloadIDByArtifact[upload.artifactName] + ".outcome }}"
-		if !envValues[wantOutcome] {
-			t.Errorf("summary env does not pass download outcome %q for %s", wantOutcome, upload.artifactName)
+		keys, ok := envKeysByArtifact[upload.artifactName]
+		if !ok {
+			t.Errorf("no summary env keys specified for %q", upload.artifactName)
+			continue
 		}
-		wantJobResult := "${{ needs." + upload.jobName + ".result }}"
-		if !envValues[wantJobResult] {
-			t.Errorf("summary env does not pass upstream job result %q for %s", wantJobResult, upload.jobName)
+		wantEnv := map[string]string{
+			keys.download: "${{ steps." + downloadIDByArtifact[upload.artifactName] + ".outcome }}",
+			keys.result:   "${{ needs." + upload.jobName + ".result }}",
+		}
+		for name, want := range wantEnv {
+			if got := summaryStep.Env[name]; got != want {
+				t.Errorf("summary env %s = %q, want %q", name, got, want)
+			}
 		}
 	}
 }
@@ -460,6 +468,7 @@ func TestSecurityReportDownloadsAllUploadedArtifacts(t *testing.T) {
 var pinnedActionRef = regexp.MustCompile(`@[0-9a-f]{40}$`)
 
 const govulncheckDownloadID = "govulncheck-log"
+const actionsCancelled = "cancelled" //nolint:misspell // GitHub Actions spells this job result value with two Ls.
 
 // govulncheckSummaryStep returns the summary step and checks that it receives
 // the download outcome and the audit job result through its environment.
@@ -485,9 +494,8 @@ func govulncheckSummaryStep(t *testing.T) workflowStep {
 	return workflowStep{}
 }
 
-// TestSecurityReportClassifiesGovulncheckResult runs the summary script the
-// way the runner would and checks the Go Vulnerability Check line it writes.
-func TestSecurityReportClassifiesGovulncheckResult(t *testing.T) {
+func summaryScript(t *testing.T) (bash, script string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the summary runs in the Linux Security workflow")
 	}
@@ -495,12 +503,21 @@ func TestSecurityReportClassifiesGovulncheckResult(t *testing.T) {
 	if err != nil {
 		t.Skip("bash is unavailable")
 	}
-	script := strings.ReplaceAll(govulncheckSummaryStep(t).Run, "${{ github.repository }}", "owner/repo")
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq is unavailable")
+	}
+	script = strings.ReplaceAll(govulncheckSummaryStep(t).Run, "${{ github.repository }}", "owner/repo")
 	if strings.Contains(script, "${{") {
 		t.Fatalf("summary script uses an expression the test does not substitute:\n%s", script)
 	}
+	return bash, script
+}
+
+// TestSecurityReportClassifiesGovulncheckResult runs the summary script the
+// way the runner would and checks the Go Vulnerability Check line it writes.
+func TestSecurityReportClassifiesGovulncheckResult(t *testing.T) {
+	bash, script := summaryScript(t)
 	const clean = "No vulnerabilities found.\n"
-	const actionsCancelled = "cancelled" //nolint:misspell // GitHub Actions spells this job result value with two Ls.
 	for _, test := range []struct {
 		name, download, audit, log string
 		hasLog                     bool
@@ -524,7 +541,7 @@ func TestSecurityReportClassifiesGovulncheckResult(t *testing.T) {
 				}
 			}
 			summaryPath := filepath.Join(t.TempDir(), "summary.md")
-			command := exec.CommandContext(t.Context(), bash, "-e", "-c", script) // #nosec G204 -- test runs the repository workflow script
+			command := exec.CommandContext(t.Context(), bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script) // #nosec G204 -- test runs the repository workflow script
 			command.Dir = directory
 			command.Env = append(os.Environ(),
 				"GITHUB_STEP_SUMMARY="+summaryPath,
@@ -547,27 +564,13 @@ func TestSecurityReportClassifiesGovulncheckResult(t *testing.T) {
 }
 
 func TestSecurityReportClassifiesJSONAndSARIFScanners(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the summary runs in the Linux Security workflow")
-	}
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Skip("bash is unavailable")
-	}
-	if _, jqErr := exec.LookPath("jq"); jqErr != nil {
-		t.Skip("jq is unavailable")
-	}
-	script := strings.ReplaceAll(govulncheckSummaryStep(t).Run, "${{ github.repository }}", "owner/repo")
-	if strings.Contains(script, "${{") {
-		t.Fatalf("summary script uses an expression the test does not substitute:\n%s", script)
-	}
+	bash, script := summaryScript(t)
 
 	const (
 		cleanSARIF       = `{"runs":[{"tool":{"driver":{"rules":[{"id":"r1","defaultConfiguration":{"level":"error"}}]}},"results":[]}]}`
 		findingSARIF     = `{"runs":[{"results":[{"ruleId":"secret-1"},{"ruleId":"secret-2"}]}]}`
-		cleanGosecJSON   = `{"Issues":[]}`
+		cleanGosecJSON   = `{"Issues":[],"Golang errors":{}}`
 		findingGosecJSON = `{"Issues":[{"severity":"HIGH","rule_id":"G101"}]}`
-		actionsCancelled = "cancelled" //nolint:misspell // GitHub Actions spells this job result value with two Ls.
 	)
 
 	scanners := []struct {
@@ -606,7 +609,7 @@ func TestSecurityReportClassifiesJSONAndSARIFScanners(t *testing.T) {
 			cleanBody:   cleanGosecJSON,
 			findingBody: findingGosecJSON,
 			wantClean:   "- Issues found: 0\n✓ No security issues detected",
-			wantFinding: "- Issues found: 1\n⚠️ Security issues found - view SARIF in GitHub Security tab",
+			wantFinding: "- Issues found: 1\n⚠️ Security issues found - review gosec-results artifact",
 			wantMissing: "⚠️ gosec-results report unavailable (Go Security Analysis: failure)",
 			wantUnavail: "⚠️ gosec-results report unreadable (Go Security Analysis: success)",
 			wantCancel:  "⚠️ Go Security Analysis " + actionsCancelled + " - no verdict",
@@ -629,20 +632,33 @@ func TestSecurityReportClassifiesJSONAndSARIFScanners(t *testing.T) {
 	}
 
 	for _, scanner := range scanners {
-		cases := []struct {
+		type scanCase struct {
 			name      string
 			download  string
 			jobResult string
 			body      string
 			writeFile bool
 			want      string
-		}{
+			reject    string
+		}
+		cases := []scanCase{
 			{name: "clean", download: "success", jobResult: "success", body: scanner.cleanBody, writeFile: true, want: scanner.wantClean},
 			{name: "findings", download: "success", jobResult: "failure", body: scanner.findingBody, writeFile: true, want: scanner.wantFinding},
 			{name: "missing artifact", download: "failure", jobResult: "failure", want: scanner.wantMissing},
 			{name: "malformed json", download: "success", jobResult: "success", body: "{not-json", writeFile: true, want: scanner.wantUnavail},
 			{name: "canceled job", download: "success", jobResult: actionsCancelled, body: scanner.cleanBody, writeFile: true, want: scanner.wantCancel},
 			{name: "failed job with zero findings", download: "success", jobResult: "failure", body: scanner.cleanBody, writeFile: true, want: scanner.wantFailed0},
+		}
+		if scanner.resultEnv == "GOSEC_RESULT" {
+			cases = append(cases, scanCase{
+				name:      "successful job with analysis errors",
+				download:  "success",
+				jobResult: "success",
+				body:      `{"Issues":[],"Golang errors":{"example.com/pkg":[{"error":"could not load package"}]}}`,
+				writeFile: true,
+				want:      "⚠️ Go Security Analysis incomplete due to analysis errors - review gosec-results artifact",
+				reject:    "No security issues detected",
+			})
 		}
 		for _, tc := range cases {
 			t.Run(scanner.heading+"/"+tc.name, func(t *testing.T) {
@@ -653,7 +669,7 @@ func TestSecurityReportClassifiesJSONAndSARIFScanners(t *testing.T) {
 					}
 				}
 				summaryPath := filepath.Join(t.TempDir(), "summary.md")
-				command := exec.CommandContext(t.Context(), bash, "-e", "-c", script) // #nosec G204 -- test runs the repository workflow script
+				command := exec.CommandContext(t.Context(), bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script) // #nosec G204 -- test runs the repository workflow script
 				command.Dir = directory
 				command.Env = append(os.Environ(),
 					"GITHUB_STEP_SUMMARY="+summaryPath,
@@ -679,6 +695,9 @@ func TestSecurityReportClassifiesJSONAndSARIFScanners(t *testing.T) {
 				block, _, _ := strings.Cut(section, "\n\n")
 				if !strings.HasPrefix(block, tc.want) {
 					t.Fatalf("%s section = %q, want prefix %q", scanner.heading, block, tc.want)
+				}
+				if tc.reject != "" && strings.Contains(block, tc.reject) {
+					t.Errorf("%s section = %q, must not contain %q", scanner.heading, block, tc.reject)
 				}
 			})
 		}
