@@ -177,13 +177,36 @@ jobs:
   security-report:
     name: Security Report Summary
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     needs: [secret-scanning, gosec-security-scan, trivy-scan, dependency-audit]
     if: always()
     steps:
-      # This job has no checkout: the govulncheck log exists only in the
-      # dependency-audit job's workspace, so fetch its artifact first. It is
-      # missing when that job failed before writing the log, which the summary
-      # reports instead of failing here.
+      # This job runs on a fresh runner with no checkout, so each scanner's
+      # output only exists here after downloading its artifact from the
+      # upstream job. Missing artifacts are reported in the summary instead
+      # of failing the download step.
+      - name: Download Gitleaks results
+        id: gitleaks-log
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gitleaks-results
+
+      - name: Download gosec results
+        id: gosec-log
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gosec-results
+
+      - name: Download Trivy results
+        id: trivy-log
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trivy-results
+
       - name: Download govulncheck results
         id: govulncheck-log
         continue-on-error: true
@@ -192,73 +215,115 @@ jobs:
           name: govulncheck-results
 
       - name: Create Security Report Summary
+        shell: bash
         env:
+          GITLEAKS_DOWNLOAD: ${{ steps.gitleaks-log.outcome }}
+          SECRET_SCANNING_RESULT: ${{ needs.secret-scanning.result }}
+          GOSEC_DOWNLOAD: ${{ steps.gosec-log.outcome }}
+          GOSEC_RESULT: ${{ needs.gosec-security-scan.result }}
+          TRIVY_DOWNLOAD: ${{ steps.trivy-log.outcome }}
+          TRIVY_RESULT: ${{ needs.trivy-scan.result }}
           GOVULNCHECK_DOWNLOAD: ${{ steps.govulncheck-log.outcome }}
           DEPENDENCY_AUDIT_RESULT: ${{ needs.dependency-audit.result }}
         run: |
-          echo "## Security Scan Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          
-          # Check secret scanning results
-          # Note: gitleaks outputs results.sarif (not gitleaks-results.json)
-          if [ -f results.sarif ]; then
-            LEAKS=$(grep -c '"ruleId"' results.sarif 2>/dev/null || echo "0")
-            echo "### Secret Scanning" >> $GITHUB_STEP_SUMMARY
-            echo "- Leaks detected: $LEAKS" >> $GITHUB_STEP_SUMMARY
-            if [ "$LEAKS" -eq 0 ] || [ "$LEAKS" = "0" ]; then
-              echo "✓ No secrets detected" >> $GITHUB_STEP_SUMMARY
+          summarize_json_scan() {
+            local heading="$1"
+            local job_label="$2"
+            local artifact="$3"
+            local file="$4"
+            local download="$5"
+            local job_result="$6"
+            local jq_expr="$7"
+            local count_label="$8"
+            local clean_msg="$9"
+            local findings_msg="${10}"
+
+            echo "### $heading" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$job_result" = "cancelled" ] || [ "$job_result" = "skipped" ]; then
+              echo "⚠️ $job_label $job_result - no verdict" >> "$GITHUB_STEP_SUMMARY"
+            elif [ "$download" != "success" ] || [ ! -f "$file" ]; then
+              echo "⚠️ $artifact report unavailable ($job_label: $job_result)" >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "⚠️ Secrets detected - review gitleaks-results artifact" >> $GITHUB_STEP_SUMMARY
+              local count
+              if ! count=$(jq -er "$jq_expr" "$file" 2>/dev/null) || ! [[ "$count" =~ ^([0-9]+|incomplete:[0-9]+)$ ]]; then
+                echo "⚠️ $artifact report unreadable ($job_label: $job_result) - review $artifact artifact" >> "$GITHUB_STEP_SUMMARY"
+              elif [[ "$count" == incomplete:* ]]; then
+                local parsed_count="${count#incomplete:}"
+                echo "- $count_label: $parsed_count" >> "$GITHUB_STEP_SUMMARY"
+                echo "⚠️ $job_label incomplete due to analysis errors - review $artifact artifact" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "- $count_label: $count" >> "$GITHUB_STEP_SUMMARY"
+                if [ "$count" -eq 0 ] && [ "$job_result" = "success" ]; then
+                  echo "✓ $clean_msg" >> "$GITHUB_STEP_SUMMARY"
+                elif [ "$count" -eq 0 ]; then
+                  echo "⚠️ $job_label reported $job_result with 0 parsed findings - review $artifact artifact" >> "$GITHUB_STEP_SUMMARY"
+                else
+                  echo "⚠️ $findings_msg" >> "$GITHUB_STEP_SUMMARY"
+                fi
+              fi
             fi
-            echo "" >> $GITHUB_STEP_SUMMARY
-          fi
-          
-          # Check gosec results
-          if [ -f gosec-results.json ]; then
-            GOSEC_ISSUES=$(grep -c '"severity"' gosec-results.json 2>/dev/null || echo "0")
-            echo "### Go Security Analysis (gosec)" >> $GITHUB_STEP_SUMMARY
-            echo "- Issues found: $GOSEC_ISSUES" >> $GITHUB_STEP_SUMMARY
-            if [ "$GOSEC_ISSUES" -eq 0 ]; then
-              echo "✓ No security issues detected" >> $GITHUB_STEP_SUMMARY
-            else
-              echo "⚠️ Security issues found - view SARIF in GitHub Security tab" >> $GITHUB_STEP_SUMMARY
-            fi
-            echo "" >> $GITHUB_STEP_SUMMARY
-          fi
-          
-          # Check Trivy results
-          if [ -f trivy-results.sarif ]; then
-            TRIVY_ISSUES=$(grep -c '"level"' trivy-results.sarif 2>/dev/null || echo "0")
-            echo "### Vulnerability Scanning (Trivy)" >> $GITHUB_STEP_SUMMARY
-            echo "- Issues found: $TRIVY_ISSUES" >> $GITHUB_STEP_SUMMARY
-            if [ "$TRIVY_ISSUES" -eq 0 ]; then
-              echo "✓ No vulnerabilities detected" >> $GITHUB_STEP_SUMMARY
-            else
-              echo "⚠️ Vulnerabilities detected - view SARIF in GitHub Security tab" >> $GITHUB_STEP_SUMMARY
-            fi
-            echo "" >> $GITHUB_STEP_SUMMARY
-          fi
-          
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          echo "## Security Scan Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          summarize_json_scan \
+            "Secret Scanning" \
+            "Secret Scanning" \
+            "gitleaks-results" \
+            "results.sarif" \
+            "$GITLEAKS_DOWNLOAD" \
+            "$SECRET_SCANNING_RESULT" \
+            '[.runs[]?.results[]?] | length' \
+            "Leaks detected" \
+            "No secrets detected" \
+            "Secrets detected - review gitleaks-results artifact"
+
+          summarize_json_scan \
+            "Go Security Analysis (gosec)" \
+            "Go Security Analysis" \
+            "gosec-results" \
+            "gosec-results.json" \
+            "$GOSEC_DOWNLOAD" \
+            "$GOSEC_RESULT" \
+            'if (.Issues | type) != "array" then error("missing Issues array") elif (.["Golang errors"] // {} | length) > 0 then "incomplete:\(.Issues | length)" else (.Issues | length) end' \
+            "Issues found" \
+            "No security issues detected" \
+            "Security issues found - review gosec-results artifact"
+
+          summarize_json_scan \
+            "Vulnerability Scanning (Trivy)" \
+            "Vulnerability Scanning" \
+            "trivy-results" \
+            "trivy-results.sarif" \
+            "$TRIVY_DOWNLOAD" \
+            "$TRIVY_RESULT" \
+            '[.runs[]?.results[]?] | length' \
+            "Issues found" \
+            "No vulnerabilities detected" \
+            "Vulnerabilities detected - review trivy-results artifact"
+
           # Check govulncheck results, downloaded from the dependency-audit job.
           # The audit step exits nonzero on findings or scan errors, so only a
           # successful job with a verified download and the clean-scan line
           # counts as clean.
-          echo "### Go Vulnerability Check" >> $GITHUB_STEP_SUMMARY
+          echo "### Go Vulnerability Check" >> "$GITHUB_STEP_SUMMARY"
           if [ "$GOVULNCHECK_DOWNLOAD" != "success" ] || [ ! -f govulncheck-results.txt ]; then
-            echo "⚠️ govulncheck log unavailable (Dependency Audit: $DEPENDENCY_AUDIT_RESULT)" >> $GITHUB_STEP_SUMMARY
+            echo "⚠️ govulncheck log unavailable (Dependency Audit: $DEPENDENCY_AUDIT_RESULT)" >> "$GITHUB_STEP_SUMMARY"
           elif [ "$DEPENDENCY_AUDIT_RESULT" = "success" ] && grep -q "No vulnerabilities found" govulncheck-results.txt; then
-            echo "✓ No Go vulnerabilities detected" >> $GITHUB_STEP_SUMMARY
+            echo "✓ No Go vulnerabilities detected" >> "$GITHUB_STEP_SUMMARY"
           elif [ "$DEPENDENCY_AUDIT_RESULT" = "success" ]; then
             # govulncheck exits 0 when its findings are only in code the module
             # never calls, and then prints no clean-scan line.
-            echo "⚠️ govulncheck passed (no called vulnerabilities) but printed no clean-scan line - review govulncheck-results artifact" >> $GITHUB_STEP_SUMMARY
+            echo "⚠️ govulncheck passed (no called vulnerabilities) but printed no clean-scan line - review govulncheck-results artifact" >> "$GITHUB_STEP_SUMMARY"
           elif [ "$DEPENDENCY_AUDIT_RESULT" = "cancelled" ] || [ "$DEPENDENCY_AUDIT_RESULT" = "skipped" ]; then
-            echo "⚠️ Dependency Audit $DEPENDENCY_AUDIT_RESULT - no govulncheck verdict" >> $GITHUB_STEP_SUMMARY
+            echo "⚠️ Dependency Audit $DEPENDENCY_AUDIT_RESULT - no govulncheck verdict" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "⚠️ govulncheck reported vulnerabilities or failed (Dependency Audit: $DEPENDENCY_AUDIT_RESULT) - review govulncheck-results artifact" >> $GITHUB_STEP_SUMMARY
+            echo "⚠️ govulncheck reported vulnerabilities or failed (Dependency Audit: $DEPENDENCY_AUDIT_RESULT) - review govulncheck-results artifact" >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "" >> $GITHUB_STEP_SUMMARY
-          
-          echo "---" >> $GITHUB_STEP_SUMMARY
-          echo "Full reports available in workflow artifacts." >> $GITHUB_STEP_SUMMARY
-          echo "Detailed security findings: https://github.com/${{ github.repository }}/security" >> $GITHUB_STEP_SUMMARY
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          echo "---" >> "$GITHUB_STEP_SUMMARY"
+          echo "Full reports available in workflow artifacts." >> "$GITHUB_STEP_SUMMARY"
+          echo "Detailed security findings: https://github.com/${{ github.repository }}/security" >> "$GITHUB_STEP_SUMMARY"
