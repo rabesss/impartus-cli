@@ -221,22 +221,16 @@ fn clean_path(path: &Path) -> PathBuf {
 
 /// Checks whether the leading bytes match the expected container magic signature.
 pub fn matches_container_signature(header: &[u8], container: &str) -> bool {
-    let c = normalize_container(container);
-    let n = header.len();
-    match c.as_str() {
-        "mp4" | "m4a" => n >= 8 && &header[4..8] == b"ftyp",
-        "mkv" => header.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
-        "mp3" => {
-            header.starts_with(b"ID3")
-                || (n >= 2 && header[0] == 0xff && (header[1] & 0xe0) == 0xe0)
-        }
-        "aac" => {
-            header.starts_with(b"ADIF")
-                || (n >= 2 && header[0] == 0xff && (header[1] & 0xf6) == 0xf0)
-        }
-        "opus" => header.starts_with(b"OggS"),
-        _ => false,
-    }
+    use impartus_pure::Container;
+    let kind = match normalize_container(container).as_str() {
+        "mp4" | "m4a" => Container::Mp4,
+        "mkv" => Container::Mkv,
+        "mp3" => Container::Mp3,
+        "aac" => Container::Aac,
+        "opus" => Container::Opus,
+        _ => return false,
+    };
+    impartus_pure::matches_container_signature(header, kind)
 }
 
 /// Reads up to 12 bytes from `file`, verifies the container signature, and rewinds to offset 0.

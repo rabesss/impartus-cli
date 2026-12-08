@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/impartus-core",
     "crates/impartus-cli",
+    "crates/impartus-pure",
 ]
 
 [workspace.package]

@@ -20,15 +20,14 @@ pub fn derive_decryption_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
             raw.len()
         )));
     }
-    let mut derived: Vec<u8> = raw[2..].iter().copied().rev().collect();
-    if !matches!(derived.len(), 16 | 24 | 32) {
-        derived.clear();
-        return Err(Error::Crypto(format!(
+    let mut out = Zeroizing::new([0u8; impartus_pure::MAX_KEY_LEN]);
+    match impartus_pure::derive_decryption_key(raw, &mut out) {
+        Some(key_len) => Ok(Zeroizing::new(out[..key_len].to_vec())),
+        None => Err(Error::Crypto(format!(
             "derived AES key has invalid length: {} (expected 16, 24, or 32)",
             raw.len() - 2
-        )));
+        ))),
     }
-    Ok(Zeroizing::new(derived))
 }
 
 /// Decrypts an Impartus HLS chunk in place using a zero IV and strips PKCS7 padding
@@ -66,22 +65,8 @@ pub fn decrypt_aes_in_place(buf: &mut Vec<u8>, key: &[u8]) -> Result<()> {
         n => return Err(Error::Crypto(format!("invalid AES key length: {n}"))),
     }
 
-    remove_pkcs7_padding_lenient(buf);
+    buf.truncate(impartus_pure::pkcs7_unpadded_len(buf));
     Ok(())
-}
-
-fn remove_pkcs7_padding_lenient(buf: &mut Vec<u8>) {
-    let Some(&last) = buf.last() else {
-        return;
-    };
-    let pad_len = last as usize;
-    if pad_len == 0 || pad_len > 16 || pad_len > buf.len() {
-        return;
-    }
-    let start = buf.len() - pad_len;
-    if buf[start..].iter().all(|&b| b == last) {
-        buf.truncate(start);
-    }
 }
 
 #[cfg(test)]
