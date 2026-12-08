@@ -1,7 +1,7 @@
 use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
 use impartus_core::client::ImpartusClient;
 use impartus_core::config::Config;
-use impartus_core::downloader::{DownloadEvent, download_view_chunks};
+use impartus_core::downloader::{ChunkDownload, DownloadEvent, download_view_chunks};
 use impartus_core::error::Error;
 use impartus_core::secrets::SecretString;
 use std::sync::Arc;
@@ -45,12 +45,14 @@ async fn login_writes_0600_cache_and_strict_media_origins_refuses_unlisted() {
     let login_json = br#"{"success":true,"token":"tok_live_123","message":"ok"}"#.to_vec();
     let (base, _srv) = spawn_mock_server(vec![(200, "application/json".into(), login_json)]).await;
 
-    let mut cfg = Config::default();
-    cfg.username = "student@example.com".into();
-    cfg.password = SecretString::from("hunter2".to_string());
-    cfg.base_url = format!("{base}/api");
-    cfg.token_cache_path = cache.clone();
-    cfg.strict_media_origins = true;
+    let mut cfg = Config {
+        username: "student@example.com".into(),
+        password: SecretString::from("hunter2".to_string()),
+        base_url: format!("{base}/api"),
+        token_cache_path: cache.clone(),
+        strict_media_origins: true,
+        ..Config::default()
+    };
     cfg.apply_defaults();
     cfg.validate().unwrap();
 
@@ -105,11 +107,13 @@ async fn download_view_chunks_decrypts_resumes_and_emits_events() {
     ])
     .await;
 
-    let mut cfg = Config::default();
-    cfg.username = "u@example.com".into();
-    cfg.password = SecretString::from("p".to_string());
-    cfg.base_url = format!("{base}/api");
-    cfg.token_cache_path = dir.path().join(".token");
+    let mut cfg = Config {
+        username: "u@example.com".into(),
+        password: SecretString::from("p".to_string()),
+        base_url: format!("{base}/api"),
+        token_cache_path: dir.path().join(".token"),
+        ..Config::default()
+    };
     cfg.apply_defaults();
     cfg.validate().unwrap();
 
@@ -120,12 +124,14 @@ async fn download_view_chunks_decrypts_resumes_and_emits_events() {
     let urls = vec![format!("{base}/seg0.ts"), format!("{base}/seg1.ts")];
     let paths = download_view_chunks(
         &client,
-        &urls,
-        Some(Arc::new(Zeroizing::new(key.to_vec()))),
-        &ws,
-        "left",
-        2,
-        101,
+        ChunkDownload {
+            chunk_urls: &urls,
+            aes_key: Some(Arc::new(Zeroizing::new(key.to_vec()))),
+            workspace_dir: &ws,
+            prefix: "left",
+            workers: 2,
+            ttid: 101,
+        },
         Some(tx),
     )
     .await
