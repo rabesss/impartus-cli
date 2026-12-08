@@ -149,7 +149,7 @@ func (c *Client) validateStoredToken(ctx context.Context, baseURL, token string)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = resp.Body.Close() }() //nolint:errcheck
+	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // best-effort close of read-only HTTP response body
 
 	return resp.StatusCode == http.StatusOK, nil
 }
@@ -244,7 +244,7 @@ func (c *Client) login(ctx context.Context, cfg *config.Config, baseURL string) 
 	if err != nil {
 		return "", fmt.Errorf("login failed: %w", sanitizeLoginError(err, cfg))
 	}
-	defer func() { _ = response.Body.Close() }() //nolint:errcheck
+	defer func() { _ = response.Body.Close() }() //nolint:errcheck // best-effort close of read-only HTTP response body
 	if responseErr := validateLoginResponse(response); responseErr != nil {
 		return "", responseErr
 	}

@@ -132,7 +132,7 @@ func streamInfoServer(t *testing.T, bodies map[string]string) *httptest.Server {
 	var serverURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/hls/1280x720/index.m3u8" {
-			_, _ = io.WriteString(w, "#EXTM3U\n#EXTINF:10.0,\nseg0.ts\n#EXT-X-ENDLIST\n") //nolint:errcheck
+			_, _ = io.WriteString(w, "#EXTM3U\n#EXTINF:10.0,\nseg0.ts\n#EXT-X-ENDLIST\n") //nolint:errcheck // test server response write
 			return
 		}
 		body, ok := bodies[r.URL.Query().Get("ttid")]
@@ -140,7 +140,7 @@ func streamInfoServer(t *testing.T, bodies map[string]string) *httptest.Server {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = io.WriteString(w, strings.ReplaceAll(body, "SERVER", serverURL)) //nolint:errcheck
+		_, _ = io.WriteString(w, strings.ReplaceAll(body, "SERVER", serverURL)) //nolint:errcheck // test server response write
 	}))
 	t.Cleanup(server.Close)
 	serverURL = server.URL

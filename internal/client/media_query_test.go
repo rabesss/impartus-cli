@@ -44,13 +44,13 @@ func TestGetPlaylistsKeepsSemicolonStreamURL(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/fetchvideo":
-			_, _ = io.WriteString(w, serverURL+"/1280x720/index.m3u8?v=2;x=1\n") //nolint:errcheck
+			_, _ = io.WriteString(w, serverURL+"/1280x720/index.m3u8?v=2;x=1\n") //nolint:errcheck // test server response write
 		case "/1280x720/index.m3u8":
 			mu.Lock()
 			seenQuery = r.URL.RawQuery
 			playlistOK = true
 			mu.Unlock()
-			_, _ = io.WriteString(w, "#EXTM3U\n#EXTINF:10.0,\nseg0.ts\n#EXT-X-ENDLIST\n") //nolint:errcheck
+			_, _ = io.WriteString(w, "#EXTM3U\n#EXTINF:10.0,\nseg0.ts\n#EXT-X-ENDLIST\n") //nolint:errcheck // test server response write
 		default:
 			http.NotFound(w, r)
 		}
@@ -98,7 +98,7 @@ func TestGetAuthorizedForwardsSemicolonQuery(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 			}
-			_ = resp.Body.Close() //nolint:errcheck
+			closeResponseBody(t, resp)
 			if seen == nil || seen.URL.RawQuery != "v=2;x=1" {
 				t.Fatalf("server saw %v, want query %q forwarded unchanged", seen, "v=2;x=1")
 			}
@@ -124,7 +124,7 @@ func TestGetAuthorizedStripsSemicolonSeparatedBearer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 			}
-			_ = resp.Body.Close() //nolint:errcheck
+			closeResponseBody(t, resp)
 			if seen == nil {
 				t.Fatal("request was not sent")
 			}
@@ -143,7 +143,7 @@ func TestGetAuthorizedRejectsMalformedSemicolonQuery(t *testing.T) {
 	resp, err := New(&http.Client{Transport: transport}, nil).GetAuthorizedWithTokenForOrigins(
 		context.Background(), "https://media.example.test/seg.ts?v=2;x=%zz", "secret-abc-bearer")
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil || !errors.Is(err, ErrMediaOrigin) {
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v, want ErrMediaOrigin", err)

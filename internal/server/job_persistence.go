@@ -156,7 +156,7 @@ func (p *jobPersistence) copyRollbackFile(backupPath string) error {
 	if err != nil {
 		return err
 	}
-	defer source.Close() //nolint:errcheck
+	defer source.Close() //nolint:errcheck // read-only source file close
 
 	backup, err := os.OpenFile(backupPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600) // #nosec G304 -- adjacent rollback path
 	if err != nil {

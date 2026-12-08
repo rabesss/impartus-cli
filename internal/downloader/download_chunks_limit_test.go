@@ -44,14 +44,14 @@ func TestDownloadURLWithLimit(t *testing.T) {
 		{
 			name: "exact limit succeeds",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = io.WriteString(w, "12345678") //nolint:errcheck
+				_, _ = io.WriteString(w, "12345678") //nolint:errcheck // test server response write; client may abort oversized body
 			},
 		},
 		{
 			name: "declared oversize is rejected",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Length", "9")
-				_, _ = io.WriteString(w, "123456789") //nolint:errcheck
+				_, _ = io.WriteString(w, "123456789") //nolint:errcheck // test server response write; client may abort oversized body
 			},
 			wantErr: true,
 		},
@@ -64,7 +64,7 @@ func TestDownloadURLWithLimit(t *testing.T) {
 					return
 				}
 				flusher.Flush()
-				_, _ = io.WriteString(w, "123456789") //nolint:errcheck
+				_, _ = io.WriteString(w, "123456789") //nolint:errcheck // test server response write; client may abort oversized body
 			},
 			wantErr: true,
 		},
@@ -178,7 +178,7 @@ func TestDownloadChunkOmitsOversizedErrorBodyBeforeRedaction(t *testing.T) {
 	body := strings.Repeat("prefix ", 70) + "unknown=" + token + " trailing diagnostic"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, body) //nolint:errcheck
+		_, _ = io.WriteString(w, body) //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 
@@ -206,7 +206,7 @@ func TestDownloadChunkRedactsTokenPrefixWithinBodyCap(t *testing.T) {
 	prefix := token[:chunkErrorBodyLimit-1]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, prefix) //nolint:errcheck
+		_, _ = io.WriteString(w, prefix) //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 
@@ -276,7 +276,7 @@ func TestDownloadChunkKeepsErrorBodyForLongToken(t *testing.T) {
 	token := strings.Repeat("placeholder-jwt-segment-", 38)[:900]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, body) //nolint:errcheck
+		_, _ = io.WriteString(w, body) //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 
@@ -304,7 +304,7 @@ func TestDownloadChunkOmitsEncodedPartialToken(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = io.WriteString(w, `{"error":"`+body.String()+`"}`) //nolint:errcheck
+		_, _ = io.WriteString(w, `{"error":"`+body.String()+`"}`) //nolint:errcheck // test server response write; client may abort oversized body
 	}))
 	defer server.Close()
 

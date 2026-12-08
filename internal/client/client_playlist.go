@@ -67,7 +67,7 @@ func (c *Client) getStreamInfosWithPolicy(ctx context.Context, baseURL, token st
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }() //nolint:errcheck
+	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // best-effort close of read-only HTTP response body
 
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("stream info request failed with status %d: %w", resp.StatusCode, &AuthenticationError{

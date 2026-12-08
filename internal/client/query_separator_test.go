@@ -45,7 +45,7 @@ func TestTokenlessConfiguredOriginKeepsSemicolonQuery(t *testing.T) {
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")

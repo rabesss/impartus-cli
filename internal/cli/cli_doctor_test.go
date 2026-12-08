@@ -71,14 +71,7 @@ func TestDefaultDoctorOptionsUsesExplicitTokenCachePath(t *testing.T) {
 
 func TestDefaultDoctorOptionsUsesConfigTokenCachePath(t *testing.T) {
 	root := t.TempDir()
-	previous, getwdErr := os.Getwd()
-	if getwdErr != nil {
-		t.Fatal(getwdErr)
-	}
-	if chdirErr := os.Chdir(root); chdirErr != nil {
-		t.Fatal(chdirErr)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previous) }) //nolint:errcheck
+	t.Chdir(root)
 	previousEnv, envWasSet := os.LookupEnv("IMPARTUS_TOKEN_CACHE")
 	if unsetErr := os.Unsetenv("IMPARTUS_TOKEN_CACHE"); unsetErr != nil {
 		t.Fatal(unsetErr)
@@ -111,14 +104,7 @@ func TestDefaultDoctorOptionsUsesConfigTokenCachePath(t *testing.T) {
 
 func TestDefaultDoctorOptionsCarriesMalformedPrivateConfigIntoReport(t *testing.T) {
 	root := t.TempDir()
-	previous, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if chdirErr := os.Chdir(root); chdirErr != nil {
-		t.Fatal(chdirErr)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previous) }) //nolint:errcheck
+	t.Chdir(root)
 	t.Setenv("IMPARTUS_TOKEN_CACHE", "")
 	if writeErr := os.WriteFile(config.ConfigLocation, []byte(`{"tokenCachePath":"`), 0o600); writeErr != nil {
 		t.Fatal(writeErr)
@@ -136,14 +122,7 @@ func TestDefaultDoctorOptionsCarriesMalformedPrivateConfigIntoReport(t *testing.
 
 func TestGetDoctorReportIncludesMalformedConfigFailure(t *testing.T) {
 	root := t.TempDir()
-	previous, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if chdirErr := os.Chdir(root); chdirErr != nil {
-		t.Fatal(chdirErr)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previous) }) //nolint:errcheck
+	t.Chdir(root)
 	explicitTokenPath := filepath.Join(root, "state", "doctor-token")
 	t.Setenv("IMPARTUS_TOKEN_CACHE", explicitTokenPath)
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
@@ -170,14 +149,7 @@ func TestGetDoctorReportIncludesMalformedConfigFailure(t *testing.T) {
 
 func TestDefaultDoctorOptionsRejectsSymlinkConfigWithoutUsingItsTokenPath(t *testing.T) {
 	root := t.TempDir()
-	previous, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if chdirErr := os.Chdir(root); chdirErr != nil {
-		t.Fatal(chdirErr)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previous) }) //nolint:errcheck
+	t.Chdir(root)
 	unsetDoctorEnvForTest(t, "IMPARTUS_TOKEN_CACHE")
 
 	injectedTokenPath := filepath.Join(root, "must-not-be-inspected.token")
@@ -212,14 +184,7 @@ func TestDefaultDoctorOptionsRejectsSymlinkConfigWithoutUsingItsTokenPath(t *tes
 
 func TestGetDoctorReportKeepsConfigSymlinkLoopStructured(t *testing.T) {
 	root := t.TempDir()
-	previous, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if chdirErr := os.Chdir(root); chdirErr != nil {
-		t.Fatal(chdirErr)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previous) }) //nolint:errcheck
+	t.Chdir(root)
 	unsetDoctorEnvForTest(t, "IMPARTUS_TOKEN_CACHE")
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
 	if symlinkErr := os.Symlink(config.ConfigLocation, config.ConfigLocation); symlinkErr != nil {
@@ -241,14 +206,7 @@ func TestGetDoctorReportKeepsConfigSymlinkLoopStructured(t *testing.T) {
 
 func TestDefaultDoctorOptionsTokenCacheEnvironmentPrecedence(t *testing.T) {
 	root := t.TempDir()
-	previous, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if chdirErr := os.Chdir(root); chdirErr != nil {
-		t.Fatal(chdirErr)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previous) }) //nolint:errcheck
+	t.Chdir(root)
 
 	configTokenPath := filepath.Join(root, "from-config.token")
 	payload := []byte(fmt.Sprintf(`{"tokenCachePath":%q}`, configTokenPath))

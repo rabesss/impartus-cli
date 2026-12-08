@@ -115,7 +115,7 @@ func (h *WSHub) writePump(client *wsClient) {
 	defer func() {
 		ticker.Stop()
 		h.Unregister(client)
-		_ = client.conn.Close() //nolint:errcheck
+		_ = client.conn.Close() //nolint:errcheck // best-effort close during writePump teardown
 		close(client.writeDone)
 	}()
 

@@ -82,7 +82,7 @@ func TestStrictMediaOriginsRefusesUnconfiguredOriginBeforeDialling(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			resp, err := c.GetAuthorizedWithMediaPolicy(context.Background(), server.URL+tc.path, tc.token, policy)
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			requireStrictRefusal(t, err, server.URL, token)
 		})
@@ -107,7 +107,7 @@ func TestStrictMediaOriginsAllowsConfiguredOrigins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("configured origin error = %v", err)
 	}
-	_ = resp.Body.Close() //nolint:errcheck
+	closeResponseBody(t, resp)
 	if got, ok := authorization.Load().(string); !ok || got != "Bearer "+token {
 		t.Fatalf("Authorization = %q, want bearer on configured origin", got)
 	}
@@ -137,7 +137,7 @@ func TestNonStrictMediaOriginsStillContactsUnconfiguredOriginWithoutBearer(t *te
 		if err != nil {
 			t.Fatalf("non-strict error = %v", err)
 		}
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 		if got, ok := authorization.Load().(string); !ok || got != "" {
 			t.Fatalf("Authorization = %q, want none on unconfigured origin", got)
 		}
@@ -157,7 +157,7 @@ func TestStrictMediaOriginsRefusesRedirectToUnconfiguredOrigin(t *testing.T) {
 	for _, requestToken := range []string{token, ""} {
 		resp, err := c.GetAuthorizedWithMediaPolicy(context.Background(), source.URL+"/playlist.m3u8", requestToken, MediaRequestPolicy{Origins: []string{source.URL}, Strict: true})
 		if resp != nil {
-			_ = resp.Body.Close() //nolint:errcheck
+			closeResponseBody(t, resp)
 		}
 		requireStrictRefusal(t, err, unconfigured.URL, token)
 	}
@@ -185,7 +185,7 @@ func TestStrictMediaOriginsRefusesRedirectRewrittenByCallerHook(t *testing.T) {
 	c := New(httpClient, nil)
 	resp, err := c.GetAuthorizedWithMediaPolicy(context.Background(), source.URL+"/playlist.m3u8", token, MediaRequestPolicy{Origins: []string{source.URL, configured.URL}, Strict: true})
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	requireStrictRefusal(t, err, unconfigured.URL, token)
 	if got := hits.Load() + configuredHits.Load(); got != 0 {
@@ -204,7 +204,7 @@ func TestStrictMediaOriginsFollowsRedirectToConfiguredOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("configured redirect error = %v", err)
 	}
-	_ = resp.Body.Close() //nolint:errcheck
+	closeResponseBody(t, resp)
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("configured redirect destination hits = %d, want 1", got)
 	}
@@ -216,7 +216,7 @@ func TestStrictMediaOriginsDoesNotEchoBearerInOriginHost(t *testing.T) {
 	c := New(&http.Client{Transport: transport}, nil)
 	resp, err := c.GetAuthorizedWithMediaPolicy(context.Background(), "https://"+token+".cdn.example.test/seg.ts", token, MediaRequestPolicy{Origins: []string{strictTestConfiguredOrigin}, Strict: true})
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	requireStrictBearerHostRefusal(t, err, token)
 	if transport.request != nil {
@@ -254,7 +254,7 @@ func TestStrictMediaOriginsDoesNotEchoMixedCaseBearerInOriginHost(t *testing.T) 
 	c := New(&http.Client{Transport: transport}, nil)
 	resp, err := c.GetAuthorizedWithMediaPolicy(context.Background(), "https://"+token+".cdn.example.test/seg.ts", token, MediaRequestPolicy{Origins: []string{strictTestConfiguredOrigin}, Strict: true})
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	requireStrictBearerHostRefusal(t, err, token)
 	if transport.request != nil {
@@ -270,7 +270,7 @@ func TestStrictMediaOriginsDoesNotEchoMixedCaseBearerInRedirectHost(t *testing.T
 	c := New(source.Client(), nil)
 	resp, err := c.GetAuthorizedWithMediaPolicy(context.Background(), source.URL+"/playlist.m3u8", token, MediaRequestPolicy{Origins: []string{source.URL}, Strict: true})
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	requireStrictBearerHostRefusal(t, err, token)
 }
@@ -306,12 +306,12 @@ func TestUnconfiguredMediaOriginErrorStrictUnwrap(t *testing.T) {
 		t.Fatalf("Error() = %q, want %q", strict.Error(), want)
 	}
 
-	if got := errors.Unwrap(strict); got != ErrUnconfiguredMediaOrigin { //nolint:errorlint // checks the single-error Unwrap contract
+	if got := errors.Unwrap(strict); got != ErrUnconfiguredMediaOrigin {
 		t.Fatalf("errors.Unwrap(strict) = %v, want ErrUnconfiguredMediaOrigin", got)
 	}
 
 	refused := &UnconfiguredMediaOriginError{Origin: "https://cdn.example.test", StatusCode: http.StatusForbidden}
-	if got := errors.Unwrap(refused); got != ErrUnconfiguredMediaOrigin { //nolint:errorlint // checks the single-error Unwrap contract
+	if got := errors.Unwrap(refused); got != ErrUnconfiguredMediaOrigin {
 		t.Fatalf("errors.Unwrap(refused) = %v, want ErrUnconfiguredMediaOrigin", got)
 	}
 	if errors.Is(refused, ErrMediaOrigin) {
@@ -338,7 +338,7 @@ func TestStrictMediaOriginsDoesNotTrustForgedHookRefusal(t *testing.T) {
 	c := New(httpClient, nil)
 	resp, err := c.GetAuthorizedWithMediaPolicy(context.Background(), source.URL+"/playlist.m3u8", token, MediaRequestPolicy{Origins: []string{source.URL, destination.URL}, Strict: true})
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil {
 		t.Fatal("forged hook refusal error = nil, want an error")

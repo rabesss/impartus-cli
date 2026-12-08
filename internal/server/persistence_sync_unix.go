@@ -13,6 +13,6 @@ func syncPersistenceDirectory(path string) error {
 	if err != nil {
 		return err
 	}
-	defer directory.Close() //nolint:errcheck
+	defer directory.Close() //nolint:errcheck // read-only directory fd close after Sync
 	return directory.Sync()
 }

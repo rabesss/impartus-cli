@@ -116,7 +116,7 @@ func (s *APIServer) Start(ctxs ...context.Context) error {
 			log.Printf("warning: failed to enforce api.log permissions: %v", chmodErr)
 		}
 		defer func() {
-			_ = logFile.Close() //nolint:errcheck
+			_ = logFile.Close() //nolint:errcheck // best-effort close on server shutdown
 		}()
 		previousLogOutput := log.Writer()
 		defer log.SetOutput(previousLogOutput)

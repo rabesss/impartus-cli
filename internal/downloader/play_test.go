@@ -49,12 +49,12 @@ func TestPlayServerWorkflow(t *testing.T) {
 				rev[i] = testKey[len(testKey)-1-i]
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
-			_, _ = w.Write(append([]byte{0, 0}, rev...)) //nolint:errcheck
+			_, _ = w.Write(append([]byte{0, 0}, rev...)) //nolint:errcheck // test server response write
 			return
 		}
 		if strings.Contains(r.URL.Path, "segment") {
 			w.Header().Set("Content-Type", "video/MP2T")
-			_, _ = w.Write(ciphertext) //nolint:errcheck
+			_, _ = w.Write(ciphertext) //nolint:errcheck // test server response write
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -92,7 +92,7 @@ func TestPlayServerWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to fetch master playlist: %v", err)
 	}
-	defer func() { _ = resp.Body.Close() }() //nolint:errcheck
+	defer func() { _ = resp.Body.Close() }() //nolint:errcheck // best-effort close in test
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected status 200, got %d", resp.StatusCode)
@@ -123,7 +123,7 @@ func TestPlayServerWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to fetch left playlist: %v", err)
 	}
-	defer func() { _ = respLeft.Body.Close() }() //nolint:errcheck
+	defer func() { _ = respLeft.Body.Close() }() //nolint:errcheck // best-effort close in test
 
 	leftContent, err := io.ReadAll(respLeft.Body)
 	if err != nil {
@@ -150,7 +150,7 @@ func TestPlayServerWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to fetch segment: %v", err)
 	}
-	defer func() { _ = respSeg.Body.Close() }() //nolint:errcheck
+	defer func() { _ = respSeg.Body.Close() }() //nolint:errcheck // best-effort close in test
 
 	if respSeg.StatusCode != http.StatusOK {
 		t.Fatalf("expected status 200 for segment, got %d", respSeg.StatusCode)
@@ -355,7 +355,7 @@ func TestPlayServerRejectsUnexpectedHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request play server: %v", err)
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	defer resp.Body.Close() //nolint:errcheck // best-effort close in test
 	if resp.StatusCode != http.StatusMisdirectedRequest {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusMisdirectedRequest)
 	}
@@ -381,7 +381,7 @@ func TestPlayServerSurfacesUpstreamAuthorizationFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request segment: %v", err)
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	defer resp.Body.Close() //nolint:errcheck // best-effort close in test
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read response: %v", err)
@@ -414,7 +414,7 @@ func TestPlaybackStreamReportsUpstreamAuthorizationFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request segment: %v", err)
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	defer resp.Body.Close() //nolint:errcheck // best-effort close in test
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusForbidden)
 	}
@@ -451,7 +451,7 @@ func TestPlaybackStreamReportsUnconfiguredOriginRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request segment: %v", err)
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	defer resp.Body.Close() //nolint:errcheck // best-effort close in test
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusBadGateway)
 	}
@@ -526,7 +526,7 @@ func TestHandleSegmentRefusesKeyAfterConcurrentShutdown(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(upstreamStarted)
 		<-releaseUpstream
-		_, _ = w.Write(make([]byte, aes.BlockSize)) //nolint:errcheck
+		_, _ = w.Write(make([]byte, aes.BlockSize)) //nolint:errcheck // test server response write
 	}))
 	defer upstream.Close()
 
@@ -587,7 +587,7 @@ func newPlayTestUpstream(t *testing.T, key []byte, segmentStatus int) *httptest.
 			for i := range key {
 				reversed[i] = key[len(key)-1-i]
 			}
-			_, _ = w.Write(append([]byte{0, 0}, reversed...)) //nolint:errcheck
+			_, _ = w.Write(append([]byte{0, 0}, reversed...)) //nolint:errcheck // test server response write
 		case "/segment":
 			w.WriteHeader(segmentStatus)
 		default:

@@ -203,8 +203,7 @@ func (s *APIServer) probeUpstreamHTTP(parent context.Context) (reachable, probed
 	if err != nil {
 		return false, true
 	}
-	//nolint:errcheck
-	_ = resp.Body.Close()
+	_ = resp.Body.Close() //nolint:errcheck // only status code matters for health probe
 	// A non-2xx response means the upstream is misbehaving or rejecting the
 	// cached token; treat it as not reachable. This was probed, so the caller
 	// must NOT fall back to TCP and flip it back to reachable.
@@ -234,8 +233,7 @@ func (s *APIServer) probeUpstreamTCP(parent context.Context) bool {
 	if err != nil {
 		return false
 	}
-	//nolint:errcheck
-	_ = conn.Close()
+	_ = conn.Close() //nolint:errcheck // dial success already proved TCP reachability
 	return true
 }
 

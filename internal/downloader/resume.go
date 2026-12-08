@@ -113,14 +113,10 @@ func (d *Downloader) openLectureWorkspace(playlist client.ParsedPlaylist) (*lect
 	return &lectureWorkspace{dir: dir, lectureID: playlist.ID}, nil
 }
 
-//nolint:gocyclo // Keep the workspace validation and lock sequence together.
-func (d *Downloader) tryResumeWorkspace(dir string, lectureID int, fingerprint string) (*lectureWorkspace, string) {
+func ensurePrivateWorkspaceDir(dir string) (os.FileInfo, string) {
 	info, err := os.Lstat(dir)
 	switch {
 	case err == nil:
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return nil, "workspace path is not a real directory"
-		}
 	case errors.Is(err, os.ErrNotExist):
 		if mkErr := os.Mkdir(dir, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
 			return nil, secrets.ScrubError(mkErr)
@@ -128,14 +124,22 @@ func (d *Downloader) tryResumeWorkspace(dir string, lectureID int, fingerprint s
 		if info, err = os.Lstat(dir); err != nil {
 			return nil, secrets.ScrubError(err)
 		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return nil, "workspace path is not a real directory"
-		}
 	default:
 		return nil, secrets.ScrubError(err)
 	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, "workspace path is not a real directory"
+	}
 	if validationErr := validatePrivateWorkspace(info); validationErr != nil {
 		return nil, validationErr.Error()
+	}
+	return info, ""
+}
+
+func (d *Downloader) tryResumeWorkspace(dir string, lectureID int, fingerprint string) (*lectureWorkspace, string) {
+	info, reason := ensurePrivateWorkspaceDir(dir)
+	if reason != "" {
+		return nil, reason
 	}
 	if beforeWorkspaceLockHook != nil {
 		beforeWorkspaceLockHook(dir)
@@ -428,8 +432,6 @@ func trashPath(base string, lectureID int) (string, error) {
 // resumeTTL and this lecture's workspaces for an older playlist. It skips the
 // current workspace, symlinks, directories without valid resume metadata and
 // workspaces another download holds. Failures are diagnostics only.
-//
-//nolint:gocyclo // Keep eligibility checks and the lock recheck in one sequence.
 func (d *Downloader) sweepResumeWorkspaces(base string, lectureID int, fingerprint, current string, now time.Time) {
 	entries, err := os.ReadDir(base)
 	if err != nil {
@@ -437,50 +439,55 @@ func (d *Downloader) sweepResumeWorkspaces(base string, lectureID int, fingerpri
 		return
 	}
 	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || name == current { // IsDir is false for symlinks
-			continue
-		}
-		dir := filepath.Join(base, name)
-		info, err := entry.Info()
-		if err != nil || validatePrivateWorkspace(info) != nil {
-			continue // not ours to remove
-		}
-		if trashDirPattern.MatchString(name) {
-			if removeErr := os.RemoveAll(dir); removeErr != nil {
-				d.logDiagnostic("warning: failed to remove discarded workspace: %s", secrets.ScrubError(removeErr))
-			}
-			continue
-		}
-		match := resumeDirPattern.FindStringSubmatch(name)
-		if match == nil {
-			continue
-		}
-		removable := func() bool {
-			meta, metaInfo, metaErr := readResumeMeta(dir)
-			if metaErr != nil {
-				return false
-			}
-			stale := now.Sub(metaInfo.ModTime()) > resumeTTL
-			replaced := match[1] == strconv.Itoa(lectureID) && meta.Fingerprint != fingerprint
-			return stale || replaced
-		}
-		if !removable() {
-			continue
-		}
-		lockPath := filepath.Join(dir, resumeLockName)
-		lock, err := lockfile.TryAcquire(lockPath)
-		if err != nil {
-			continue // in use, or not lockable: leave it
-		}
-		// Recheck under the lock: another download may have moved the
-		// workspace away, replaced it, or used and refreshed it, since the
-		// first check.
-		if !lock.HoldsPath(lockPath) || revalidateWorkspace(dir, info) != nil || !removable() {
-			_ = lock.Close() //nolint:errcheck // nothing was changed under it
-			continue
-		}
-		owner, _ := strconv.Atoi(match[1]) //nolint:errcheck // the pattern guarantees digits
-		d.discardWorkspace(dir, info, owner, lock)
+		d.sweepWorkspaceEntry(base, entry, lectureID, fingerprint, current, now)
 	}
+}
+
+func (d *Downloader) sweepWorkspaceEntry(base string, entry os.DirEntry, lectureID int, fingerprint, current string, now time.Time) {
+	name := entry.Name()
+	if !entry.IsDir() || name == current { // IsDir is false for symlinks
+		return
+	}
+	dir := filepath.Join(base, name)
+	info, err := entry.Info()
+	if err != nil || validatePrivateWorkspace(info) != nil {
+		return // not ours to remove
+	}
+	if trashDirPattern.MatchString(name) {
+		if removeErr := os.RemoveAll(dir); removeErr != nil {
+			d.logDiagnostic("warning: failed to remove discarded workspace: %s", secrets.ScrubError(removeErr))
+		}
+		return
+	}
+	match := resumeDirPattern.FindStringSubmatch(name)
+	if match == nil {
+		return
+	}
+	if !isWorkspaceRemovable(dir, match[1], lectureID, fingerprint, now) {
+		return
+	}
+	lockPath := filepath.Join(dir, resumeLockName)
+	lock, err := lockfile.TryAcquire(lockPath)
+	if err != nil {
+		return // in use, or not lockable: leave it
+	}
+	// Recheck under the lock: another download may have moved the
+	// workspace away, replaced it, or used and refreshed it, since the
+	// first check.
+	if !lock.HoldsPath(lockPath) || revalidateWorkspace(dir, info) != nil || !isWorkspaceRemovable(dir, match[1], lectureID, fingerprint, now) {
+		_ = lock.Close() //nolint:errcheck // nothing was changed under it
+		return
+	}
+	owner, _ := strconv.Atoi(match[1]) //nolint:errcheck // the pattern guarantees digits
+	d.discardWorkspace(dir, info, owner, lock)
+}
+
+func isWorkspaceRemovable(dir, ownerID string, lectureID int, fingerprint string, now time.Time) bool {
+	meta, metaInfo, metaErr := readResumeMeta(dir)
+	if metaErr != nil {
+		return false
+	}
+	stale := now.Sub(metaInfo.ModTime()) > resumeTTL
+	replaced := ownerID == strconv.Itoa(lectureID) && meta.Fingerprint != fingerprint
+	return stale || replaced
 }

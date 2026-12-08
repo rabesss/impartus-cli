@@ -25,9 +25,9 @@ func clearHLSServer(t *testing.T) (*httptest.Server, func() map[string]int) {
 		mu.Unlock()
 		switch r.URL.Path {
 		case "/hls/seg0.ts":
-			_, _ = io.WriteString(w, "segment-bytes-0") //nolint:errcheck
+			_, _ = io.WriteString(w, "segment-bytes-0") //nolint:errcheck // test server response write
 		case "/hls/seg1.ts":
-			_, _ = io.WriteString(w, "segment-bytes-1") //nolint:errcheck
+			_, _ = io.WriteString(w, "segment-bytes-1") //nolint:errcheck // test server response write
 		default:
 			http.NotFound(w, r)
 		}
@@ -141,7 +141,11 @@ func TestStartPlaybackStreamServesClearSegments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET segment: %v", err)
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Errorf("close segment response: %v", closeErr)
+		}
+	}()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read segment: %v", err)
@@ -160,7 +164,7 @@ func TestFetchDecryptionKeyRejectsMalformedKeyLength(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		// Two header bytes and no key material: derives to an empty key,
 		// which must never be mistaken for a clear stream.
-		_, _ = w.Write([]byte{0, 0}) //nolint:errcheck
+		_, _ = w.Write([]byte{0, 0}) //nolint:errcheck // test server response write
 	}))
 	defer server.Close()
 	cfg := loadDownloadSpeedConfig(t, server.URL, t.TempDir())

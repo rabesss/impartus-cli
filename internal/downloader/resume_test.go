@@ -53,11 +53,11 @@ func (s *resumeServer) serve(w http.ResponseWriter, r *http.Request) {
 	case failing:
 		http.Error(w, "unavailable", status)
 	case r.URL.Path == "/key":
-		_, _ = w.Write(fakeKeyResponse(key)) //nolint:errcheck
+		_, _ = w.Write(fakeKeyResponse(key)) //nolint:errcheck // test server response write
 	case known && clear:
-		_, _ = w.Write(plaintext) //nolint:errcheck
+		_, _ = w.Write(plaintext) //nolint:errcheck // test server response write
 	case known:
-		_, _ = w.Write(encryptCBCZeroIV(s.t, plaintext, key)) //nolint:errcheck
+		_, _ = w.Write(encryptCBCZeroIV(s.t, plaintext, key)) //nolint:errcheck // test server response write
 	default:
 		http.NotFound(w, r)
 	}
@@ -405,7 +405,11 @@ func TestResumeFallsBackWhenWorkspaceIsLocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = lock.Close() }() //nolint:errcheck
+	defer func() {
+		if closeErr := lock.Close(); closeErr != nil {
+			t.Errorf("close lock: %v", closeErr)
+		}
+	}()
 
 	delete(h.server.fail, "/c1.ts")
 	h.server.resetCounts()

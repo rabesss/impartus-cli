@@ -42,7 +42,7 @@ func TestGetAuthorizedWithTokenRejectsRemoteHTTPMediaOrigin(t *testing.T) {
 
 	resp, err := c.GetAuthorizedWithToken(context.Background(), "http://media.example.test/segment.ts", "bearer-secret")
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil || !strings.Contains(err.Error(), "HTTPS") {
 		t.Fatalf("GetAuthorizedWithToken() error = %v, want remote HTTP rejection", err)
@@ -58,7 +58,7 @@ func TestGetAuthorizedWithTokenRejectsURLUserinfo(t *testing.T) {
 
 	resp, err := c.GetAuthorizedWithToken(context.Background(), "https://user:password@media.example.test/segment.ts", "bearer-secret")
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil || !errors.Is(err, ErrMediaURLUserinfo) {
 		t.Fatalf("GetAuthorizedWithToken() error = %v, want ErrMediaURLUserinfo", err)
@@ -77,7 +77,7 @@ func TestGetAuthorizedWithTokenDoesNotAttachTokenToUnconfiguredLoopbackOrigin(t 
 		t.Fatalf("GetAuthorizedWithToken() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")
@@ -100,7 +100,7 @@ func TestGetAuthorizedWithTokenAttachesTokenToExplicitlyConfiguredLoopbackOrigin
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")
@@ -124,7 +124,7 @@ func TestGetAuthorizedWithTokenRejectsMalformedUnsupportedOrRelativeURL(t *testi
 		t.Run(rawURL, func(t *testing.T) {
 			resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), rawURL, "bearer-secret")
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			if err == nil || !errors.Is(err, ErrMediaOrigin) {
 				t.Fatalf("GetAuthorizedWithToken(%q) error = %v, want ErrMediaOrigin", rawURL, err)
@@ -145,7 +145,7 @@ func TestGetAuthorizedWithTokenDoesNotAttachTokenToUnconfiguredRemoteOrigin(t *t
 		t.Fatalf("GetAuthorizedWithToken() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")
@@ -170,7 +170,7 @@ func TestGetAuthorizedWithTokenRejectsBearerInUnconfiguredInitialURLFields(t *te
 			c := New(&http.Client{Transport: transport}, nil)
 			resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), tc.raw, token)
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			if err == nil || !errors.Is(err, ErrMediaOrigin) {
 				t.Fatalf("GetAuthorizedWithTokenForOrigins(%q) error = %v, want ErrMediaOrigin", tc.raw, err)
@@ -196,7 +196,7 @@ func TestGetAuthorizedWithTokenStripsTokenlessInitialCredentialAliases(t *testin
 				t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 			}
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			if transport.request == nil {
 				t.Fatal("request was not sent")
@@ -216,7 +216,7 @@ func TestGetAuthorizedWithTokenCanonicalizesInitialURLScheme(t *testing.T) {
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil || transport.request.URL == nil {
 		t.Fatal("request was not sent")
@@ -261,7 +261,7 @@ func TestGetAuthorizedWithTokenWrapsTokenlessHTTPMediaRequests(t *testing.T) {
 	if resp == nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GetAuthorizedWithToken() response = %#v, want 200 response", resp)
 	}
-	_ = resp.Body.Close() //nolint:errcheck
+	closeResponseBody(t, resp)
 	if startCookie != "" {
 		t.Fatalf("tokenless request carried cookie %q, want cookie jar isolation", startCookie)
 	}
@@ -288,7 +288,7 @@ func TestGetAuthorizedWithTokenTokenlessRedirectRemainsSameOrigin(t *testing.T) 
 
 	resp, err := New(source.Client(), nil).GetAuthorizedWithToken(context.Background(), source.URL+"/start", "")
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil || !errors.Is(err, ErrMediaOrigin) {
 		t.Fatalf("tokenless cross-origin redirect error = %v, want ErrMediaOrigin", err)
@@ -315,7 +315,7 @@ func TestGetAuthorizedWithTokenPreservesTokenlessHTTPRedirectCompatibility(t *te
 	if resp == nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("tokenless HTTP redirect response = %#v, want 200 response", resp)
 	}
-	_ = resp.Body.Close() //nolint:errcheck
+	closeResponseBody(t, resp)
 }
 
 func TestGetAuthorizedWithTokenAttachesTokenToExactCallerOrigin(t *testing.T) {
@@ -327,7 +327,7 @@ func TestGetAuthorizedWithTokenAttachesTokenToExactCallerOrigin(t *testing.T) {
 		t.Fatalf("GetAuthorizedWithToken() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")
@@ -346,7 +346,7 @@ func TestGetAuthorizedWithTokenStripsBearerTokenQueryFromUnconfiguredOrigin(t *t
 		t.Fatalf("GetAuthorizedWithToken() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")
@@ -367,7 +367,7 @@ func TestGetAuthorizedWithTokenStripsBearerAcrossCredentialQueryAliases(t *testi
 				t.Fatalf("GetAuthorizedWithToken() error = %v", err)
 			}
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			if transport.request == nil {
 				t.Fatal("request was not sent")
@@ -387,7 +387,7 @@ func TestGetAuthorizedWithTokenFailsClosedForAmbiguousBearerQueryCredential(t *t
 	c := New(&http.Client{Transport: transport}, nil)
 	resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), "https://media.example.test/segment.ts?sig=prefix-bearer-secret-suffix", "bearer-secret")
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err != nil {
 		t.Fatalf("GetAuthorizedWithToken() error = %v", err)
@@ -424,7 +424,7 @@ func TestGetAuthorizedWithTokenKeepsCDNSigningQueryOnUnconfiguredOrigin(t *testi
 				t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 			}
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			if transport.request == nil {
 				t.Fatal("request was not sent")
@@ -447,7 +447,7 @@ func TestGetAuthorizedWithTokenFailsClosedForBearerSplitAcrossQueryPairs(t *test
 	rawURL := "https://media.example.test/segment.ts?x=" + token + "&keep=1"
 	resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), rawURL, token)
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil || !errors.Is(err, ErrMediaOrigin) {
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v, want ErrMediaOrigin", err)
@@ -465,7 +465,7 @@ func TestGetAuthorizedWithTokenAttachesTokenToConfiguredOrigin(t *testing.T) {
 		t.Fatalf("GetAuthorizedWithToken() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")
@@ -488,7 +488,7 @@ func TestGetAuthorizedWithTokenMatchesEquivalentIPv6Origins(t *testing.T) {
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")
@@ -535,7 +535,7 @@ func TestGetAuthorizedWithTokenStripsReservedEncodedBearerCredential(t *testing.
 		t.Fatalf("GetAuthorizedWithToken() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")
@@ -564,7 +564,7 @@ func TestGetAuthorizedWithTokenOnlyFollowsConfiguredCrossOriginRedirect(t *testi
 		t.Fatalf("same-origin GetAuthorizedWithToken() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if sameOriginAuthorization != "Bearer "+token {
 		t.Fatalf("same-origin redirect Authorization = %q, want bearer token", sameOriginAuthorization)
@@ -586,7 +586,7 @@ func TestGetAuthorizedWithTokenOnlyFollowsConfiguredCrossOriginRedirect(t *testi
 		t.Fatalf("GetAuthorizedWithToken() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if destinationAuthorization != "" {
 		t.Fatalf("redirect Authorization = %q, want no bearer token across origins", destinationAuthorization)
@@ -607,7 +607,7 @@ func TestGetAuthorizedWithTokenOnlyFollowsConfiguredCrossOriginRedirect(t *testi
 		t.Fatalf("unauthorized redirect error = %v, want ErrMediaOrigin", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if unauthorizedRequests != 0 {
 		t.Fatalf("unauthorized redirect requests = %d, want 0", unauthorizedRequests)
@@ -639,7 +639,7 @@ func TestGetAuthorizedWithTokenCannotReAddBearerOnCrossOriginRedirect(t *testing
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if receivedAuthorization != "" {
 		t.Fatalf("cross-origin Authorization = %q, want empty", receivedAuthorization)
@@ -676,7 +676,7 @@ func TestGetAuthorizedWithTokenRemovesCaseInsensitiveRedirectCredentialsAndRefer
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	for key, values := range targetHeaders {
 		if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "Proxy-Authorization") || strings.EqualFold(key, "Referer") || strings.EqualFold(key, "Cookie") || strings.EqualFold(key, "Cookie2") {
@@ -718,7 +718,7 @@ func TestGetAuthorizedWithTokenDoesNotCarryJarCookiesAcrossMediaRedirect(t *test
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if targetCookie != "" {
 		t.Fatalf("target Cookie = %q, want no jar cookie on media redirect", targetCookie)
@@ -758,7 +758,7 @@ func TestGetAuthorizedWithTokenSanitizesRedirectHookViews(t *testing.T) {
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if hookSawCredential {
 		t.Fatal("redirect hook observed bearer URL/header material through next or via")
@@ -819,7 +819,7 @@ func TestGetAuthorizedWithTokenRejectsCredentialReintroducedInRedirectRequestFie
 			c := New(httpClient, nil)
 			resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), source.URL+"/playlist.m3u8", token, source.URL, target.URL)
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			if err == nil || !errors.Is(err, ErrMediaOrigin) {
 				t.Fatalf("redirect %s error = %v, want ErrMediaOrigin", tc.name, err)
@@ -855,7 +855,7 @@ func TestGetAuthorizedWithTokenCanonicalizesRedirectSchemeAfterHook(t *testing.T
 	if resp == nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("response = %#v, want 200 response", resp)
 	}
-	_ = resp.Body.Close() //nolint:errcheck
+	closeResponseBody(t, resp)
 	if got := targetRequests.Load(); got != 1 {
 		t.Fatalf("target requests = %d, want one request", got)
 	}
@@ -881,7 +881,7 @@ func TestGetAuthorizedWithTokenRejectsDoubleEncodedCredentialInRedirectHeader(t 
 	c := New(httpClient, nil)
 	resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), source.URL+"/playlist.m3u8", token, source.URL, target.URL)
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil || !errors.Is(err, ErrMediaOrigin) {
 		t.Fatalf("double-encoded redirect header error = %v, want ErrMediaOrigin", err)
@@ -924,7 +924,7 @@ func TestGetAuthorizedWithTokenRejectsCredentialReintroducedInRedirectURLFields(
 			c := New(httpClient, nil)
 			resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), source.URL+"/playlist.m3u8", token, source.URL, target.URL)
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			if err == nil || !errors.Is(err, ErrMediaOrigin) {
 				t.Fatalf("redirect with %s credential error = %v, want media-origin rejection", field, err)
@@ -961,7 +961,7 @@ func TestTokenlessRedirectKeepsLocationQueryAcrossExplicitRedirect(t *testing.T)
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	// A tokenless request has no bearer to remove, so the Location query is
 	// forwarded as net/http would forward it.
@@ -995,7 +995,7 @@ func TestTokenlessRedirectKeepsLocationQueryOnAllowlistedSameOriginRedirect(t *t
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if finalQuery != "token="+credential+"&keep=1" || finalAuthorization != "" {
 		t.Fatalf("tokenless allowlisted same-origin redirect query=%q Authorization=%q, want the Location query and no auth", finalQuery, finalAuthorization)
@@ -1046,7 +1046,7 @@ func TestTokenlessRedirectHookCannotAddCredentialHeaders(t *testing.T) {
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if finalQuery != "keep=2&token="+credential || finalAuthorization != "" || finalCookie != "" || finalReferer != "" {
 		t.Fatalf("tokenless hook redirect query=%q Authorization=%q Cookie=%q Referer=%q, want the hook query and no credential headers", finalQuery, finalAuthorization, finalCookie, finalReferer)
@@ -1064,7 +1064,7 @@ func TestGetAuthorizedWithTokenStripsDoubleEncodedUnknownCredential(t *testing.T
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if transport.request == nil {
 		t.Fatal("request was not sent")
@@ -1190,7 +1190,7 @@ func TestGetAuthorizedWithTokenRedactsUnknownQueryTokenFromRedirectError(t *test
 	c := New(server.Client(), nil)
 	resp, err := c.GetAuthorizedWithToken(context.Background(), server.URL+"/start", token)
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil {
 		t.Fatal("GetAuthorizedWithToken() error = nil, want redirect loop failure")
@@ -1217,7 +1217,7 @@ func TestGetAuthorizedWithTokenRedactsOriginalTokenFromUnconfiguredHookError(t *
 	c := New(httpClient, nil)
 	resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), server.URL+"/start", token)
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil {
 		t.Fatal("GetAuthorizedWithTokenForOrigins() error = nil, want hook failure")
@@ -1240,7 +1240,7 @@ func TestGetAuthorizedWithTokenRedactsOriginalTokenFromUnconfiguredRedirectLoopL
 	c := New(server.Client(), nil)
 	resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), server.URL+"/start", token)
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil {
 		t.Fatal("GetAuthorizedWithTokenForOrigins() error = nil, want redirect-loop failure")
@@ -1279,7 +1279,7 @@ func TestGetAuthorizedWithTokenCannotReAddBearerOnSameOriginUnconfiguredRedirect
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if finalAuthorization != "" {
 		t.Fatalf("same-origin unconfigured Authorization = %q, want empty", finalAuthorization)
@@ -1327,7 +1327,7 @@ func TestGetAuthorizedWithTokenRetainsUnconfiguredRedirectBoundaryToken(t *testi
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v, want sanitized redirect success", err)
 	}
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if finalQuery != "keep=1" || finalAuthorization != "" {
 		t.Fatalf("unconfigured redirect final query=%q Authorization=%q, want keep=1 and no auth", finalQuery, finalAuthorization)
@@ -1375,7 +1375,7 @@ func TestMediaRedirectKeepsSigningParametersAndRemovesOnlyTheBearer(t *testing.T
 				t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v", err)
 			}
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			if finalQuery != signed+"&keep=1" || finalAuthorization != "" {
 				t.Fatalf("redirect target query=%q Authorization=%q, want %q and no auth", finalQuery, finalAuthorization, signed+"&keep=1")
@@ -1401,7 +1401,7 @@ func TestMediaRedirectFailsClosedForBearerSplitAcrossQueryPairs(t *testing.T) {
 
 	resp, err := New(server.Client(), nil).GetAuthorizedWithTokenForOrigins(context.Background(), server.URL+"/start", token)
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil || !errors.Is(err, ErrMediaOrigin) {
 		t.Fatalf("GetAuthorizedWithTokenForOrigins() error = %v, want ErrMediaOrigin", err)
@@ -1443,7 +1443,7 @@ func TestGetAuthorizedWithTokenPreservesDefaultRedirectLimit(t *testing.T) {
 	defer cancel()
 	resp, err := c.GetAuthorizedWithTokenForOrigins(ctx, server.URL+"/loop", "bearer-secret", server.URL)
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") {
 		t.Fatalf("redirect-loop error = %v, want Go's 10-redirect limit", err)
@@ -1465,7 +1465,7 @@ func TestGetAuthorizedWithTokenPolicyIsRequestScoped(t *testing.T) {
 			defer wait.Done()
 			resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), origin+"/subjects", "bearer-secret", origin)
 			if resp != nil {
-				_ = resp.Body.Close() //nolint:errcheck
+				closeResponseBody(t, resp)
 			}
 			errs <- err
 		}()
@@ -1499,7 +1499,7 @@ func TestGetPlaylistResolvesReferencesAgainstFinalRedirectURL(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/key.bin\"\n#EXTINF:1,\nsegments/segment.ts\n") //nolint:errcheck
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/key.bin\"\n#EXTINF:1,\nsegments/segment.ts\n") //nolint:errcheck // test server response write
 	}))
 	defer server.Close()
 

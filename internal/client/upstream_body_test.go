@@ -93,7 +93,7 @@ func TestGetAuthorizedWithTokenRedactsUnknownQueryTokenFromNetworkError(t *testi
 
 	resp, err := c.GetAuthorizedWithTokenForOrigins(context.Background(), rawURL, token, "https://api.example.test")
 	if resp != nil {
-		_ = resp.Body.Close() //nolint:errcheck
+		closeResponseBody(t, resp)
 	}
 	if err == nil {
 		t.Fatal("GetAuthorizedWithTokenForOrigins() error = nil, want network failure")
