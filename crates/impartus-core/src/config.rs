@@ -572,52 +572,59 @@ fn parse_go_bool(name: &str, raw: &str) -> Result<bool> {
 
 /// Parses Go-style duration strings (e.g. `"0s"`, `"500ms"`, `"10m"`, `"1h30m"`, `"24h"`).
 pub fn parse_go_duration(raw: &str) -> Result<Duration> {
-    let s = raw.trim();
-    if s == "0" {
+    let invalid = || Error::InvalidConfig(format!("invalid duration: {raw:?}"));
+    let overflow = || Error::InvalidConfig(format!("duration overflow: {raw:?}"));
+    let bytes = raw.trim().as_bytes();
+    if bytes == b"0" {
         return Ok(Duration::ZERO);
     }
-    if s.is_empty() || s.starts_with('-') {
-        return Err(Error::InvalidConfig(format!("invalid duration: {raw:?}")));
+    if bytes.is_empty() {
+        return Err(invalid());
     }
-    let bytes = s.as_bytes();
     let mut i = 0;
-    let mut total_nanos: u128 = 0;
+    let mut total_nanos: u64 = 0;
     while i < bytes.len() {
         let num_start = i;
+        let mut value: u64 = 0;
         while i < bytes.len() && bytes[i].is_ascii_digit() {
+            value = value
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(u64::from(bytes[i] - b'0')))
+                .ok_or_else(overflow)?;
             i += 1;
         }
         if i == num_start {
-            return Err(Error::InvalidConfig(format!("invalid duration: {raw:?}")));
+            return Err(invalid());
         }
-        let val: u128 = s[num_start..i]
-            .parse()
-            .map_err(|_| Error::InvalidConfig(format!("invalid duration: {raw:?}")))?;
         let unit_start = i;
         while i < bytes.len() && !bytes[i].is_ascii_digit() {
             i += 1;
         }
-        let unit = &s[unit_start..i];
-        let mult: u128 = match unit {
-            "ns" => 1,
-            "us" | "µs" => 1_000,
-            "ms" => 1_000_000,
-            "s" => 1_000_000_000,
-            "m" => 60 * 1_000_000_000,
-            "h" => 3600 * 1_000_000_000,
-            _ => {
-                return Err(Error::InvalidConfig(format!(
-                    "invalid duration unit in {raw:?}"
-                )));
-            }
-        };
-        total_nanos = total_nanos
-            .checked_add(val.saturating_mul(mult))
-            .ok_or_else(|| Error::InvalidConfig(format!("duration overflow: {raw:?}")))?;
+        let unit_nanos = go_duration_unit_nanos(&bytes[unit_start..i])
+            .ok_or_else(|| Error::InvalidConfig(format!("invalid duration unit in {raw:?}")))?;
+        total_nanos = value
+            .checked_mul(unit_nanos)
+            .and_then(|nanos| total_nanos.checked_add(nanos))
+            .filter(|&nanos| nanos <= GO_MAX_DURATION_NANOS)
+            .ok_or_else(overflow)?;
     }
-    let secs = (total_nanos / 1_000_000_000) as u64;
-    let nanos = (total_nanos % 1_000_000_000) as u32;
-    Ok(Duration::new(secs, nanos))
+    Ok(Duration::from_nanos(total_nanos))
+}
+
+/// Go's `time.Duration` is an `int64` nanosecond count.
+const GO_MAX_DURATION_NANOS: u64 = i64::MAX as u64;
+
+fn go_duration_unit_nanos(unit: &[u8]) -> Option<u64> {
+    match unit {
+        b"ns" => Some(1),
+        // "µs" is U+00B5 and "μs" is U+03BC, both accepted by Go.
+        b"us" | [0xc2, 0xb5, b's'] | [0xce, 0xbc, b's'] => Some(1_000),
+        b"ms" => Some(1_000_000),
+        b"s" => Some(1_000_000_000),
+        b"m" => Some(60 * 1_000_000_000),
+        b"h" => Some(3_600 * 1_000_000_000),
+        _ => None,
+    }
 }
 
 pub fn is_loopback_host(host: &str) -> bool {
@@ -756,5 +763,54 @@ mod tests {
             Duration::from_secs(5400)
         );
         assert!(parse_go_duration("-5s").is_err());
+    }
+
+    #[test]
+    fn parses_go_duration_units_and_sums() {
+        let cases: [(&str, Duration); 11] = [
+            ("0", Duration::ZERO),
+            (" 30s ", Duration::from_secs(30)),
+            ("1ns", Duration::from_nanos(1)),
+            ("1us", Duration::from_micros(1)),
+            ("1\u{b5}s", Duration::from_micros(1)),
+            ("1\u{3bc}s", Duration::from_micros(1)),
+            ("2m3s", Duration::from_secs(123)),
+            ("1h1h", Duration::from_secs(7_200)),
+            ("1h2m3s4ms5us6ns", Duration::new(3_723, 4_005_006)),
+            (
+                "9223372036854775807ns",
+                Duration::from_nanos(i64::MAX as u64),
+            ),
+            ("2562047h", Duration::from_secs(2_562_047 * 3_600)),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(parse_go_duration(raw).unwrap(), want, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_go_durations() {
+        for raw in ["", "s", "5", "00", "5x", "5S", "1.5s", "+5s", "5s-", "h1"] {
+            assert!(
+                parse_go_duration(raw).is_err(),
+                "{raw:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_go_duration_overflow() {
+        for raw in [
+            "9223372036854775808ns",
+            "2562048h",
+            "9223372036854775807ns1ns",
+            "5124096h",
+            "18446744073709551616ns",
+            "99999999999999999999999999999ns",
+            "99999999999999999999999999999h",
+        ] {
+            let err = parse_go_duration(raw).unwrap_err().to_string();
+            assert!(err.contains("overflow"), "{raw:?}: {err}");
+        }
     }
 }
