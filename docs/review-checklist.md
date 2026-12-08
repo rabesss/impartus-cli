@@ -44,8 +44,9 @@ strongly recommended; raise them but do not block on minor cases.
 - **Defaults honor explicit config.** Fields whose zero value is meaningful
   (e.g. `enableJitter`) must default at load time with key/env-presence detection,
   not be force-overridden on every `ApplyDefaults()`.
-- **Files stay under ~1000 lines.** Split god files (production or test) by
-  concern. New behavior is added to the focused file, not appended to a monolith.
+- **Split large files by concern.** Add new behavior to focused files. Production
+  Go files have a 1000-line hard cap enforced by `file_size_policy_test.go`.
+  Aim to keep test files at 1000 lines or fewer.
 
 ## Testing (SHOULD)
 
