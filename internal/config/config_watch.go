@@ -109,21 +109,19 @@ func errorsWatch(field, message string) error {
 	return fmt.Errorf("watch.%s %s", field, message)
 }
 
+var watchEnvBindings = []envBinding{
+	{name: "IMPARTUS_WATCH_POLL_INTERVAL", apply: stringEnv(func(cfg *Config) *string { return &cfg.Watch.PollInterval })},
+	{name: "IMPARTUS_WATCH_QUALITY", apply: stringEnv(func(cfg *Config) *string { return &cfg.Watch.Quality })},
+	{name: "IMPARTUS_WATCH_VIEWS", apply: stringEnv(func(cfg *Config) *string { return &cfg.Watch.Views })},
+	{name: "IMPARTUS_WATCH_AUDIO_FORMAT", apply: stringEnv(func(cfg *Config) *string { return &cfg.Watch.AudioFormat })},
+	{name: "IMPARTUS_WATCH_ENABLED", apply: boolEnv(func(cfg *Config) *bool { return &cfg.Watch.Enabled })},
+	{name: "IMPARTUS_WATCH_MAX_LECTURES_PER_CYCLE", apply: intEnv(func(cfg *Config) *int { return &cfg.Watch.MaxLecturesPerCycle })},
+	{name: "IMPARTUS_WATCH_MAX_RETRIES", apply: intEnv(func(cfg *Config) *int { return &cfg.Watch.MaxRetries })},
+}
+
 func applyWatchEnvOverrides(c *Config) error {
-	applyStringEnv("IMPARTUS_WATCH_POLL_INTERVAL", &c.Watch.PollInterval)
-	applyStringEnv("IMPARTUS_WATCH_QUALITY", &c.Watch.Quality)
-	applyStringEnv("IMPARTUS_WATCH_VIEWS", &c.Watch.Views)
-	applyStringEnv("IMPARTUS_WATCH_AUDIO_FORMAT", &c.Watch.AudioFormat)
-	for _, apply := range []func() error{
-		func() error { return applyBoolEnv("IMPARTUS_WATCH_ENABLED", &c.Watch.Enabled) },
-		func() error {
-			return applyIntEnv("IMPARTUS_WATCH_MAX_LECTURES_PER_CYCLE", &c.Watch.MaxLecturesPerCycle)
-		},
-		func() error { return applyIntEnv("IMPARTUS_WATCH_MAX_RETRIES", &c.Watch.MaxRetries) },
-	} {
-		if err := apply(); err != nil {
-			return err
-		}
+	if err := applyEnvBindings(c, watchEnvBindings); err != nil {
+		return err
 	}
 	c.Watch.Views = NormalizeViews(c.Watch.Views)
 	for index := range c.Watch.Targets {

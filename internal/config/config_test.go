@@ -86,7 +86,7 @@ func TestLoadResolvedTokenCachePathDefaultsToLegacyToken(t *testing.T) {
 }
 
 func TestLoadResolvedMediaOriginsUsesEnvironmentOverride(t *testing.T) {
-	t.Setenv("IMPARTUS_MEDIA_ORIGINS", " https://cdn-one.example.com,https://cdn-two.example.com ")
+	t.Setenv("IMPARTUS_MEDIA_ORIGINS", " https://cdn-one.example.com, ,https://cdn-two.example.com ,")
 	path := writeTempConfig(t, `{
 		"username": "u", "password": "p", "baseUrl": "https://api.example.com",
 		"quality": "450", "views": "both"
@@ -99,6 +99,23 @@ func TestLoadResolvedMediaOriginsUsesEnvironmentOverride(t *testing.T) {
 	want := []string{"https://cdn-one.example.com", "https://cdn-two.example.com"}
 	if !reflect.DeepEqual(cfg.MediaOrigins, want) {
 		t.Fatalf("MediaOrigins = %#v, want %#v", cfg.MediaOrigins, want)
+	}
+}
+
+func TestLoadResolvedEmptyMediaOriginsOverrideClearsConfiguredOrigins(t *testing.T) {
+	unsetAllConfigEnv(t)
+	t.Setenv("IMPARTUS_MEDIA_ORIGINS", "")
+	path := writeTempConfig(t, `{
+		"username": "u", "password": "p", "baseUrl": "https://api.example.com",
+		"quality": "450", "views": "both", "mediaOrigins": ["https://cdn.example.com"]
+	}`)
+
+	cfg, err := LoadResolved(path)
+	if err != nil {
+		t.Fatalf("LoadResolved: %v", err)
+	}
+	if cfg.MediaOrigins == nil || len(cfg.MediaOrigins) != 0 {
+		t.Fatalf("MediaOrigins = %#v, want a non-nil empty slice", cfg.MediaOrigins)
 	}
 }
 
@@ -716,39 +733,7 @@ func unsetConfigEnv(t *testing.T, key string) {
 
 func unsetAllConfigEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{
-		"IMPARTUS_ALLOW_REMOTE_ACCESS",
-		"IMPARTUS_API_RATE_LIMIT",
-		"IMPARTUS_AUDIO_FORMAT",
-		"IMPARTUS_AUDIO_ONLY",
-		"IMPARTUS_BASE_URL",
-		"IMPARTUS_DOWNLOAD_LOCATION",
-		"IMPARTUS_ENABLE_JITTER",
-		"IMPARTUS_ENABLE_PIPELINE",
-		"IMPARTUS_HTTP_TIMEOUT",
-		"IMPARTUS_LISTEN_ADDR",
-		"IMPARTUS_MEDIA_ORIGINS",
-		"IMPARTUS_NUM_WORKERS",
-		"IMPARTUS_PASSWORD",
-		"IMPARTUS_PROGRESS_TRACKING_ENABLED",
-		"IMPARTUS_QUALITY",
-		"IMPARTUS_RATE_LIMIT",
-		"IMPARTUS_RETRY_BUDGET",
-		"IMPARTUS_SKIP_NO_AUDIO",
-		"IMPARTUS_SLIDES",
-		"IMPARTUS_TEMP_DIR",
-		"IMPARTUS_TEMP_DIR_LOCATION",
-		"IMPARTUS_TOKEN_CACHE",
-		"IMPARTUS_USERNAME",
-		"IMPARTUS_VIEWS",
-		"IMPARTUS_WATCH_AUDIO_FORMAT",
-		"IMPARTUS_WATCH_ENABLED",
-		"IMPARTUS_WATCH_MAX_LECTURES_PER_CYCLE",
-		"IMPARTUS_WATCH_MAX_RETRIES",
-		"IMPARTUS_WATCH_POLL_INTERVAL",
-		"IMPARTUS_WATCH_QUALITY",
-		"IMPARTUS_WATCH_VIEWS",
-	} {
+	for _, key := range envVarNames() {
 		unsetConfigEnv(t, key)
 	}
 }
@@ -903,5 +888,13 @@ func TestApplyDefaultsPreservesStrictMediaOrigins(t *testing.T) {
 		if cfg.StrictMediaOrigins != want {
 			t.Errorf("ApplyDefaults changed StrictMediaOrigins from %t", want)
 		}
+	}
+}
+
+func TestUnsetAllConfigEnvClearsEveryRegisteredVariable(t *testing.T) {
+	t.Setenv("IMPARTUS_STRICT_MEDIA_ORIGINS", "true")
+	unsetAllConfigEnv(t)
+	if _, ok := os.LookupEnv("IMPARTUS_STRICT_MEDIA_ORIGINS"); ok {
+		t.Fatal("unsetAllConfigEnv left IMPARTUS_STRICT_MEDIA_ORIGINS set")
 	}
 }
