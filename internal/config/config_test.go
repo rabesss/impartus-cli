@@ -86,7 +86,7 @@ func TestLoadResolvedTokenCachePathDefaultsToLegacyToken(t *testing.T) {
 }
 
 func TestLoadResolvedMediaOriginsUsesEnvironmentOverride(t *testing.T) {
-	t.Setenv("IMPARTUS_MEDIA_ORIGINS", " https://cdn-one.example.com,https://cdn-two.example.com ")
+	t.Setenv("IMPARTUS_MEDIA_ORIGINS", " https://cdn-one.example.com, ,https://cdn-two.example.com ,")
 	path := writeTempConfig(t, `{
 		"username": "u", "password": "p", "baseUrl": "https://api.example.com",
 		"quality": "450", "views": "both"
@@ -99,6 +99,22 @@ func TestLoadResolvedMediaOriginsUsesEnvironmentOverride(t *testing.T) {
 	want := []string{"https://cdn-one.example.com", "https://cdn-two.example.com"}
 	if !reflect.DeepEqual(cfg.MediaOrigins, want) {
 		t.Fatalf("MediaOrigins = %#v, want %#v", cfg.MediaOrigins, want)
+	}
+}
+
+func TestLoadResolvedEmptyMediaOriginsOverrideClearsConfiguredOrigins(t *testing.T) {
+	t.Setenv("IMPARTUS_MEDIA_ORIGINS", "")
+	path := writeTempConfig(t, `{
+		"username": "u", "password": "p", "baseUrl": "https://api.example.com",
+		"quality": "450", "views": "both", "mediaOrigins": ["https://cdn.example.com"]
+	}`)
+
+	cfg, err := LoadResolved(path)
+	if err != nil {
+		t.Fatalf("LoadResolved: %v", err)
+	}
+	if cfg.MediaOrigins == nil || len(cfg.MediaOrigins) != 0 {
+		t.Fatalf("MediaOrigins = %#v, want a non-nil empty slice", cfg.MediaOrigins)
 	}
 }
 
@@ -716,7 +732,7 @@ func unsetConfigEnv(t *testing.T, key string) {
 
 func unsetAllConfigEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range EnvVarNames() {
+	for _, key := range envVarNames() {
 		unsetConfigEnv(t, key)
 	}
 }

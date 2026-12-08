@@ -56,10 +56,11 @@ strongly recommended; raise them but do not block on minor cases.
 
 ## Config field checklist
 
-`config_contract_test.go` enforces that every `config.Config`, `WatchConfig`,
-and `ProgressConfig` JSON field appears in `sample.config.json` and `README.md`,
-and that every `IMPARTUS_*` override in `internal/config` is registered in
-`config.EnvVarNames()` and documented in `README.md`.
+`internal/config/contract_test.go` requires explicit JSON tags on exported
+`Config`, `WatchConfig`, and `ProgressConfig` fields. It checks that every
+operator-facing JSON field appears in `sample.config.json` and `README.md`,
+and that every `IMPARTUS_*` override in `internal/config` appears in the
+environment binding registry and `README.md`.
 
 When adding or changing a config field, still review the judgment calls that
 tests cannot infer automatically: defaulting semantics (does an explicit zero

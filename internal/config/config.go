@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -469,7 +468,7 @@ var coreEnvBindings = []envBinding{
 	{name: "IMPARTUS_USERNAME", apply: stringEnv(func(cfg *Config) *string { return &cfg.Username })},
 	{name: "IMPARTUS_PASSWORD", apply: stringEnv(func(cfg *Config) *string { return &cfg.Password })},
 	{name: "IMPARTUS_BASE_URL", apply: stringEnv(func(cfg *Config) *string { return &cfg.BaseURL })},
-	{name: "IMPARTUS_MEDIA_ORIGINS", apply: stringSliceEnv(func(cfg *Config) *[]string { return &cfg.MediaOrigins })},
+	{name: "IMPARTUS_MEDIA_ORIGINS", apply: applyMediaOriginsEnv},
 	{name: "IMPARTUS_QUALITY", apply: stringEnv(func(cfg *Config) *string { return &cfg.Quality })},
 	{name: "IMPARTUS_VIEWS", apply: stringEnv(func(cfg *Config) *string { return &cfg.Views })},
 	{name: "IMPARTUS_DOWNLOAD_LOCATION", apply: stringEnv(func(cfg *Config) *string { return &cfg.DownloadLocation })},
@@ -491,20 +490,6 @@ var coreEnvBindings = []envBinding{
 	{name: "IMPARTUS_NUM_WORKERS", apply: intEnv(func(cfg *Config) *int { return &cfg.NumWorkers })},
 	{name: "IMPARTUS_RATE_LIMIT", apply: floatEnv(func(cfg *Config) *float64 { return &cfg.RateLimit })},
 	{name: "IMPARTUS_API_RATE_LIMIT", apply: floatEnv(func(cfg *Config) *float64 { return &cfg.APIRateLimit })},
-}
-
-// EnvVarNames returns the sorted list of all IMPARTUS_* environment variables
-// honored by LoadResolved.
-func EnvVarNames() []string {
-	names := make([]string, 0, len(coreEnvBindings)+len(watchEnvBindings))
-	for _, binding := range coreEnvBindings {
-		names = append(names, binding.name)
-	}
-	for _, binding := range watchEnvBindings {
-		names = append(names, binding.name)
-	}
-	slices.Sort(names)
-	return names
 }
 
 func applyEnvBindings(cfg *Config, bindings []envBinding) error {
@@ -560,17 +545,14 @@ func stringEnv(target func(*Config) *string) func(*Config, string, string) error
 	}
 }
 
-func stringSliceEnv(target func(*Config) *[]string) func(*Config, string, string) error {
-	return func(cfg *Config, _ string, value string) error {
-		values := make([]string, 0)
-		for _, item := range strings.Split(value, ",") {
-			if item = strings.TrimSpace(item); item != "" {
-				values = append(values, item)
-			}
+func applyMediaOriginsEnv(cfg *Config, _ string, value string) error {
+	cfg.MediaOrigins = []string{}
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			cfg.MediaOrigins = append(cfg.MediaOrigins, item)
 		}
-		*target(cfg) = values
-		return nil
 	}
+	return nil
 }
 
 func boolEnv(target func(*Config) *bool) func(*Config, string, string) error {
