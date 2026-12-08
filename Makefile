@@ -5,7 +5,6 @@ TREE_SITTER_LANGUAGE_PACK_VERSION ?= 1.6.2
 DESLOPPIFY_VENV ?= .venv-desloppify
 DESLOPPIFY_BIN ?= $(DESLOPPIFY_VENV)/bin/desloppify
 QUALITY_MIN_SCORE ?= 80
-GO_TOOLCHAIN ?= $(shell awk '/^toolchain / { print $$2 }' go.mod)
 CONFIG_FILE ?= config.json
 SAMPLE_CONFIG ?= sample.config.json
 GO_BINARY ?= impartus
@@ -72,9 +71,9 @@ run-api:
 lint:
 	@echo "Running golangci-lint..."
 	@if command -v golangci-lint >/dev/null 2>&1; then \
-		GOTOOLCHAIN=$(GO_TOOLCHAIN) golangci-lint run --timeout 5m; \
+		golangci-lint run --timeout 5m; \
 	elif [ -f "$$(go env GOPATH)/bin/golangci-lint" ]; then \
-		GOTOOLCHAIN=$(GO_TOOLCHAIN) $$(go env GOPATH)/bin/golangci-lint run --timeout 5m; \
+		$$(go env GOPATH)/bin/golangci-lint run --timeout 5m; \
 	else \
 		echo "golangci-lint not found. Install with:"; \
 		echo "  curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b \$$(go env GOPATH)/bin"; \
