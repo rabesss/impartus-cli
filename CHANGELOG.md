@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.1.35](https://github.com/rabesss/impartus-cli/compare/impartus-cli-v0.1.34...impartus-cli-v0.1.35) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ci:** download all security-report artifacts and enforce summary contract ([#349](https://github.com/rabesss/impartus-cli/issues/349)) ([e41b98d](https://github.com/rabesss/impartus-cli/commit/e41b98d37fe0307172cf5db7583802478096de74))
+* **ci:** enforce README and Makefile Go version sync with go.mod ([#347](https://github.com/rabesss/impartus-cli/issues/347)) ([84cb487](https://github.com/rabesss/impartus-cli/commit/84cb4871f9d417f78a1e95ed8bab41f369f15910))
+* **ci:** run race detector across all concurrent packages and enforce coverage ([#351](https://github.com/rabesss/impartus-cli/issues/351)) ([c6a1467](https://github.com/rabesss/impartus-cli/commit/c6a146732636133400f5c37add9130fb8eda4b7c))
+* **config:** share env var registry and enforce config contract ([#346](https://github.com/rabesss/impartus-cli/issues/346)) ([2523f37](https://github.com/rabesss/impartus-cli/commit/2523f37fabadd17fc2af2d44106a01850446482d))
+* **lint:** enforce nolint explanations and remove unjustified suppressions ([#348](https://github.com/rabesss/impartus-cli/issues/348)) ([abcb939](https://github.com/rabesss/impartus-cli/commit/abcb939b0f25725718409d4676a927e857b4179c))
+
+
+### Refactoring
+
+* **security:** split secrets.go by concern and enforce 1000-line file cap ([#350](https://github.com/rabesss/impartus-cli/issues/350)) ([70240a0](https://github.com/rabesss/impartus-cli/commit/70240a0742c86b94cdce33320565e5f267fb519d))
+
+
+### Build System
+
+* **deps:** bump golang from `dc40a13` to `ea47ee4` ([#356](https://github.com/rabesss/impartus-cli/issues/356)) ([23e9349](https://github.com/rabesss/impartus-cli/commit/23e9349150f24b04bd85303b41fe7bbdc07398f6))
+
+
+### CI/CD
+
+* **deps:** bump actions/upload-artifact from 7.0.1 to 7.0.2 ([#354](https://github.com/rabesss/impartus-cli/issues/354)) ([a2047dc](https://github.com/rabesss/impartus-cli/commit/a2047dc5cd425f2558e6fae3074caf5ed133a475))
+* **deps:** bump github/codeql-action/upload-sarif from 4.39.3 to 4.39.5 ([#353](https://github.com/rabesss/impartus-cli/issues/353)) ([4aea546](https://github.com/rabesss/impartus-cli/commit/4aea5461347baaa5191e10bc1e75091038cc895d))
+* **deps:** bump oras-project/setup-oras from 2.0.2 to 2.0.4 ([#355](https://github.com/rabesss/impartus-cli/issues/355)) ([5f78894](https://github.com/rabesss/impartus-cli/commit/5f788945f3eedde752b8669a7dd4b837175d4314))
+* run droid review with a read-only contents token ([#344](https://github.com/rabesss/impartus-cli/issues/344)) ([f0db3f0](https://github.com/rabesss/impartus-cli/commit/f0db3f0d62ee1be677ebc74ee7401d3e5d378b6c))
+
 ## [0.1.34](https://github.com/rabesss/impartus-cli/compare/impartus-cli-v0.1.33...impartus-cli-v0.1.34) (2026-11-30)
 
 
