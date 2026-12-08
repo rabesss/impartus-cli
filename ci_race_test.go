@@ -50,6 +50,9 @@ func TestCIRaceDetectorCoversEveryConcurrentPackage(t *testing.T) {
 
 	covered := make(map[string]bool)
 	for _, step := range testJob.Steps {
+		if strings.TrimSpace(step.If) != "" || step.ContinueOnError {
+			continue
+		}
 		packages, err := resolveRaceStepPackages(t, step.Run, modulePath, allPackages)
 		if err != nil {
 			t.Fatalf("resolve CI race coverage in step %q: %v", step.Name, err)
@@ -265,9 +268,14 @@ func filterRacePackages(t *testing.T, filter string, allPackages []string) ([]st
 		return nil, err
 	}
 
+	grepPath, err := exec.LookPath("grep")
+	if err != nil {
+		t.Skip("grep is unavailable")
+	}
+
 	// Pass only validated options to grep so the guard uses the same BRE and
 	// ERE semantics as the workflow. Package names are input, never arguments.
-	cmd := exec.CommandContext(t.Context(), "grep", options...)
+	cmd := exec.CommandContext(t.Context(), grepPath, options...)
 	cmd.Stdin = strings.NewReader(strings.Join(allPackages, "\n"))
 	output, err := cmd.Output()
 	var exitErr *exec.ExitError
