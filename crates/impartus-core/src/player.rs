@@ -650,9 +650,8 @@ impl PlayerSession {
                         &runtime.socket_path,
                         fs::Permissions::from_mode(0o600),
                     );
-                    match tokio::net::UnixStream::connect(&runtime.socket_path).await {
-                        Ok(s) => break s,
-                        Err(_) => {}
+                    if let Ok(s) = tokio::net::UnixStream::connect(&runtime.socket_path).await {
+                        break s;
                     }
                 }
             }
