@@ -16,7 +16,7 @@ import (
 
 var (
 	// The golangci-lint filter strips leading slashes and spaces from line comments.
-	nolintCandidatePattern = regexp.MustCompile(`^//[/\s]*nolint`)
+	nolintCandidatePattern = regexp.MustCompile(`^//[/\s]*nolint(?:\s|:|$)`)
 	nolintDirectivePattern = regexp.MustCompile(`^//nolint:([A-Za-z0-9_,\-]+)(?:\s+//\s*(.+))?$`)
 	forbiddenProdLinters   = map[string]bool{
 		"gocyclo":  true,
@@ -72,6 +72,7 @@ func TestNolintDirectivesTargetEnabledLintersAndAvoidComplexitySuppressions(t *t
 
 func walkRepositoryGoFiles(root string, visit func(string) error) error {
 	root = filepath.Clean(root)
+	frontend := filepath.Join(root, "ui")
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -80,8 +81,11 @@ func walkRepositoryGoFiles(root string, visit func(string) error) error {
 			if path == root {
 				return nil
 			}
+			if path == frontend {
+				return filepath.SkipDir
+			}
 			switch entry.Name() {
-			case ".factory", ".git", "vendor", "ui":
+			case ".factory", ".git", "vendor":
 				return filepath.SkipDir
 			}
 			if strings.HasPrefix(entry.Name(), ".venv") {
@@ -141,6 +145,7 @@ func TestNolintDirectiveSyntax(t *testing.T) {
 		{"//nolint:,, // reason", "contains an empty linter name"},
 		{"//nolint:errcheck, // reason", "contains an empty linter name"},
 		{"//nolint:errcheck,gocyclo // reason", ""},
+		{"// nolintlint requires explanations", ""},
 		{"/*nolint:gocyclo*/", ""},
 	} {
 		t.Run(test.comment, func(t *testing.T) {
@@ -162,6 +167,7 @@ func TestWalkRepositoryGoFilesSkipsLocalToolingAndNestedCheckouts(t *testing.T) 
 		".venv/tool.go",
 		".venv-desloppify/tool.go",
 		"ui/fixture.go",
+		"internal/ui/nested.go",
 		"checkout/.git/HEAD",
 		"checkout/main.go",
 		"nested/worktree/.git",
@@ -184,7 +190,11 @@ func TestWalkRepositoryGoFilesSkipsLocalToolingAndNestedCheckouts(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(root, "internal", "tagged_windows.go"); len(visited) != 1 || visited[0] != want {
-		t.Errorf("visited %v, want [%s]", visited, want)
+	want := []string{
+		filepath.Join(root, "internal", "tagged_windows.go"),
+		filepath.Join(root, "internal", "ui", "nested.go"),
+	}
+	if len(visited) != len(want) || visited[0] != want[0] || visited[1] != want[1] {
+		t.Errorf("visited %v, want %v", visited, want)
 	}
 }
