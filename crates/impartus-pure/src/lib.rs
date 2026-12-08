@@ -1,7 +1,6 @@
 //! Pure byte-level helpers shared by `impartus-core`, kept inside the subset
-//! that google/anneal's MIR Profile v2 can verify: no dependencies, no
-//! allocation, no closures, iterators, generics or trait calls. See
-//! `anneal/` for the request and Lean specifications.
+//! that google/anneal's MIR Profile v2 can capture: no dependencies, no
+//! allocation, no closures, iterators, generics or trait calls.
 
 #![no_std]
 #![forbid(unsafe_code)]

@@ -48,6 +48,34 @@ const UNITS: [(&str, u128); 8] = [
     ("h", 3_600_000_000_000),
 ];
 
+const MAGICS: [&[u8]; 8] = [
+    b"\x00\x00\x00\x18ftyp",
+    &[0x1a, 0x45, 0xdf, 0xa3],
+    b"ID3",
+    &[0xff, 0xfb],
+    b"ADIF",
+    &[0xff, 0xf1],
+    b"OggS",
+    &[0xff, 0xe0],
+];
+
+fn header() -> impl Strategy<Value = Vec<u8>> {
+    prop_oneof![
+        prop::collection::vec(any::<u8>(), 0..16),
+        (
+            0usize..MAGICS.len(),
+            prop::collection::vec(any::<u8>(), 0..8),
+            0usize..12,
+        )
+            .prop_map(|(magic, tail, keep)| {
+                let mut h = MAGICS[magic].to_vec();
+                h.extend(tail);
+                h.truncate(keep.max(1));
+                h
+            }),
+    ]
+}
+
 fn container() -> impl Strategy<Value = Container> {
     prop_oneof![
         Just(Container::Mp4),
@@ -129,7 +157,7 @@ proptest! {
     }
 
     #[test]
-    fn container_signature_matches_oracle(header in prop::collection::vec(any::<u8>(), 0..16), c in container()) {
+    fn container_signature_matches_oracle(header in header(), c in container()) {
         prop_assert_eq!(matches_container_signature(&header, c), container_oracle(&header, c));
     }
 }
@@ -157,4 +185,27 @@ fn duration_edges() {
         parse_go_duration_nanos(b"2562048h"),
         Err(DurationError::Overflow)
     );
+}
+
+#[test]
+fn container_signatures_accept_each_format() {
+    let cases: [(&[u8], Container); 7] = [
+        (b"\x00\x00\x00\x18ftypisom", Container::Mp4),
+        (&[0x1a, 0x45, 0xdf, 0xa3, 0x01], Container::Mkv),
+        (b"ID3\x04", Container::Mp3),
+        (&[0xff, 0xfb, 0x90], Container::Mp3),
+        (b"ADIF\x00", Container::Aac),
+        (&[0xff, 0xf1, 0x50], Container::Aac),
+        (b"OggS\x00", Container::Opus),
+    ];
+    for (header, container) in cases {
+        assert!(
+            matches_container_signature(header, container),
+            "{container:?}"
+        );
+        assert!(
+            !matches_container_signature(&header[..1], container),
+            "{container:?}"
+        );
+    }
 }
