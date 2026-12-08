@@ -899,10 +899,8 @@ impl Library {
                      WHERE status = 'recoverable' AND kind = ?1
                      ORDER BY created_at ASC, job_id ASC",
                 )?;
-                let collected = stmt
-                    .query_map(params![k.as_str()], row_to_raw_job)?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                collected
+                stmt.query_map(params![k.as_str()], row_to_raw_job)?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
             }
             None => {
                 let mut stmt = self.conn.prepare(
@@ -913,10 +911,8 @@ impl Library {
                      WHERE status = 'recoverable'
                      ORDER BY created_at ASC, job_id ASC",
                 )?;
-                let collected = stmt
-                    .query_map([], row_to_raw_job)?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                collected
+                stmt.query_map([], row_to_raw_job)?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
             }
         };
         raw_rows.into_iter().map(RawJobRow::into_job).collect()
