@@ -245,9 +245,11 @@ jobs:
               echo "⚠️ $artifact report unavailable ($job_label: $job_result)" >> "$GITHUB_STEP_SUMMARY"
             else
               local count
-              if ! count=$(jq -er "$jq_expr" "$file" 2>/dev/null) || ! [[ "$count" =~ ^([0-9]+|incomplete)$ ]]; then
+              if ! count=$(jq -er "$jq_expr" "$file" 2>/dev/null) || ! [[ "$count" =~ ^([0-9]+|incomplete:[0-9]+)$ ]]; then
                 echo "⚠️ $artifact report unreadable ($job_label: $job_result) - review $artifact artifact" >> "$GITHUB_STEP_SUMMARY"
-              elif [ "$count" = "incomplete" ]; then
+              elif [[ "$count" == incomplete:* ]]; then
+                local parsed_count="${count#incomplete:}"
+                echo "- $count_label: $parsed_count" >> "$GITHUB_STEP_SUMMARY"
                 echo "⚠️ $job_label incomplete due to analysis errors - review $artifact artifact" >> "$GITHUB_STEP_SUMMARY"
               else
                 echo "- $count_label: $count" >> "$GITHUB_STEP_SUMMARY"
@@ -285,7 +287,7 @@ jobs:
             "gosec-results.json" \
             "$GOSEC_DOWNLOAD" \
             "$GOSEC_RESULT" \
-            'if (.["Golang errors"] // {} | length) > 0 then "incomplete" else ([.Issues[]?] | length) end' \
+            'if (.Issues | type) != "array" then error("missing Issues array") elif (.["Golang errors"] // {} | length) > 0 then "incomplete:\(.Issues | length)" else (.Issues | length) end' \
             "Issues found" \
             "No security issues detected" \
             "Security issues found - review gosec-results artifact"
@@ -300,7 +302,7 @@ jobs:
             '[.runs[]?.results[]?] | length' \
             "Issues found" \
             "No vulnerabilities detected" \
-            "Vulnerabilities detected - view SARIF in GitHub Security tab"
+            "Vulnerabilities detected - review trivy-results artifact"
 
           # Check govulncheck results, downloaded from the dependency-audit job.
           # The audit step exits nonzero on findings or scan errors, so only a

@@ -623,7 +623,7 @@ func TestSecurityReportClassifiesJSONAndSARIFScanners(t *testing.T) {
 			cleanBody:   cleanSARIF,
 			findingBody: findingSARIF,
 			wantClean:   "- Issues found: 0\n✓ No vulnerabilities detected",
-			wantFinding: "- Issues found: 2\n⚠️ Vulnerabilities detected - view SARIF in GitHub Security tab",
+			wantFinding: "- Issues found: 2\n⚠️ Vulnerabilities detected - review trivy-results artifact",
 			wantMissing: "⚠️ trivy-results report unavailable (Vulnerability Scanning: failure)",
 			wantUnavail: "⚠️ trivy-results report unreadable (Vulnerability Scanning: success)",
 			wantCancel:  "⚠️ Vulnerability Scanning " + actionsCancelled + " - no verdict",
@@ -650,15 +650,35 @@ func TestSecurityReportClassifiesJSONAndSARIFScanners(t *testing.T) {
 			{name: "failed job with zero findings", download: "success", jobResult: "failure", body: scanner.cleanBody, writeFile: true, want: scanner.wantFailed0},
 		}
 		if scanner.resultEnv == "GOSEC_RESULT" {
-			cases = append(cases, scanCase{
-				name:      "successful job with analysis errors",
-				download:  "success",
-				jobResult: "success",
-				body:      `{"Issues":[],"Golang errors":{"example.com/pkg":[{"error":"could not load package"}]}}`,
-				writeFile: true,
-				want:      "⚠️ Go Security Analysis incomplete due to analysis errors - review gosec-results artifact",
-				reject:    "No security issues detected",
-			})
+			cases = append(cases,
+				scanCase{
+					name:      "successful job with analysis errors",
+					download:  "success",
+					jobResult: "success",
+					body:      `{"Issues":[],"Golang errors":{"example.com/pkg":[{"error":"could not load package"}]}}`,
+					writeFile: true,
+					want:      "- Issues found: 0\n⚠️ Go Security Analysis incomplete due to analysis errors - review gosec-results artifact",
+					reject:    "No security issues detected",
+				},
+				scanCase{
+					name:      "findings with analysis errors",
+					download:  "success",
+					jobResult: "failure",
+					body:      `{"Issues":[{"severity":"HIGH","rule_id":"G101"}],"Golang errors":{"example.com/pkg":[{"error":"could not load package"}]}}`,
+					writeFile: true,
+					want:      "- Issues found: 1\n⚠️ Go Security Analysis incomplete due to analysis errors - review gosec-results artifact",
+					reject:    "No security issues detected",
+				},
+				scanCase{
+					name:      "missing Issues array",
+					download:  "success",
+					jobResult: "success",
+					body:      `{}`,
+					writeFile: true,
+					want:      scanner.wantUnavail,
+					reject:    "No security issues detected",
+				},
+			)
 		}
 		for _, tc := range cases {
 			t.Run(scanner.heading+"/"+tc.name, func(t *testing.T) {
