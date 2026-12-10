@@ -31,7 +31,7 @@ use zeroize::Zeroizing;
 use crate::client::ImpartusClient;
 use crate::crypto::decrypt_aes_in_place;
 use crate::error::{Error, Result};
-use crate::library::{Library, PlaybackState};
+use crate::library::{Library, PlaybackState, prepare_private_state_dir};
 use crate::models::ParsedPlaylist;
 use crate::selection::{Quality, View};
 
@@ -991,7 +991,7 @@ impl StreamProgressStore {
         lock_path.as_mut_os_string().push(".lock");
         let parent = lock_path.parent().filter(|p| !p.as_os_str().is_empty());
         if let Some(parent) = parent {
-            fs::create_dir_all(parent)?;
+            prepare_private_state_dir(parent)?;
         }
         if fs::symlink_metadata(&lock_path).is_ok_and(|meta| !meta.is_file()) {
             return Err(Error::InvalidConfig(
@@ -1117,9 +1117,9 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::secrets::SecretString;
+    use crate::test_support::private_tempdir as tempdir;
     use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tempfile::tempdir;
 
     fn encrypt_aes128_zero_iv(plain: &[u8], key: &[u8; 16]) -> Vec<u8> {
         let iv = [0u8; 16];

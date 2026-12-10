@@ -11,8 +11,8 @@ use impartus_core::Config;
 use impartus_core::artifact::{Identity, Manifest, Producer};
 use impartus_core::client::ImpartusClient;
 use impartus_core::config::{
-    WatchTarget, default_config_dir, default_library_path, default_state_dir,
-    default_stream_progress_path, parse_go_duration,
+    DEFAULT_TOKEN_CACHE_PATH, WatchTarget, default_library_path, default_state_dir,
+    default_stream_progress_path, parse_go_duration, resolve_default_config_path,
 };
 use impartus_core::doctor::{DoctorOptions, run_doctor};
 use impartus_core::downloader::{DownloadLectureOptions, download_lecture};
@@ -405,6 +405,21 @@ async fn resolve_lecture_scope(
         }
     }
     Ok(())
+}
+
+fn doctor_paths(config: Option<PathBuf>, token: Option<PathBuf>) -> (PathBuf, PathBuf) {
+    let token = token.unwrap_or_else(|| {
+        Config::load_for_gui(config.as_deref()).map_or_else(
+            |_| {
+                std::env::var("IMPARTUS_TOKEN_CACHE")
+                    .ok()
+                    .filter(|path| !path.trim().is_empty())
+                    .map_or_else(|| PathBuf::from(DEFAULT_TOKEN_CACHE_PATH), PathBuf::from)
+            },
+            |cfg| cfg.token_cache_path,
+        )
+    });
+    (config.unwrap_or_else(resolve_default_config_path), token)
 }
 
 fn spawn_ctrl_c_watcher() -> io::Result<tokio_watch::Receiver<bool>> {
@@ -1298,11 +1313,11 @@ async fn run_with_event_stream<W: Write + Send>(
             library_path,
             legacy_mpv_mode,
         } => {
-            let cfg_dir = default_config_dir();
+            let (config_path, token_path) = doctor_paths(config_path, token_path);
             let st_dir = state_dir.unwrap_or_else(default_state_dir);
             let opts = DoctorOptions {
-                config_path: config_path.unwrap_or_else(|| cfg_dir.join("config.json")),
-                token_path: token_path.unwrap_or_else(|| cfg_dir.join("token")),
+                config_path,
+                token_path,
                 library_path: library_path.unwrap_or_else(|| st_dir.join("library.db")),
                 state_dir: st_dir,
                 runtime_base: None,
@@ -1458,14 +1473,14 @@ async fn run_with_event_stream<W: Write + Send>(
 
             #[cfg(feature = "server")]
             {
-                let cfg_dir = default_config_dir();
+                let (config_path, token_path) = doctor_paths(None, None);
                 let st_dir = default_state_dir();
                 let db = library_path.unwrap_or_else(|| st_dir.join("library.db"));
                 let state = std::sync::Arc::new(crate::server::ServerState {
                     library_path: db.clone(),
                     doctor_opts: DoctorOptions {
-                        config_path: cfg_dir.join("config.json"),
-                        token_path: cfg_dir.join("token"),
+                        config_path,
+                        token_path,
                         state_dir: st_dir,
                         library_path: db,
                         runtime_base: None,

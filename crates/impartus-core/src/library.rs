@@ -361,45 +361,38 @@ impl Library {
     /// Opens or creates `library.db` with WAL verification, foreign keys, `synchronous=FULL`,
     /// `TransactionBehavior::Immediate` migrations, and symlink/permission checks.
     pub fn open(path: &Path) -> Result<Self> {
-        if let Ok(meta) = fs::symlink_metadata(path) {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(Error::InvalidConfig(
-                    "library.db path must not be a symlink or non-regular file".into(),
-                ));
-            }
-            #[cfg(unix)]
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        prepare_private_state_dir(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
             {
-                use std::os::unix::fs::PermissionsExt;
-                if meta.permissions().mode() & 0o077 != 0 {
+                Ok(file) => file.set_permissions(fs::Permissions::from_mode(0o600))?,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if !meta.is_file() {
                     return Err(Error::InvalidConfig(
-                        "library.db has group/world permissions; tighten to 0600".into(),
+                        "library.db path must not be a symlink or non-regular file".into(),
                     ));
                 }
-            }
-        }
-
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            if !parent.exists() {
-                fs::create_dir_all(parent)?;
                 #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-                }
+                check_private_mode(&meta, 0o600, "library.db")?;
             }
-        }
-
-        let existed = path.exists();
-        if !existed {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                let _ = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(path)?;
-            }
+            #[cfg(not(unix))]
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
         }
 
         let mut conn = Connection::open(path)?;
@@ -1136,6 +1129,50 @@ impl Library {
     }
 }
 
+/// Creates a private state directory without changing permissions on existing paths.
+pub(crate) fn prepare_private_state_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            builder.create(path)?;
+            fs::symlink_metadata(path)?
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if !meta.is_dir() {
+        return Err(Error::InvalidConfig(
+            "library state path must end in a real directory".into(),
+        ));
+    }
+    #[cfg(unix)]
+    check_private_mode(&meta, 0o700, "library state directory")?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_private_mode(meta: &fs::Metadata, mode: u32, label: &str) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.mode() & 0o777 != mode {
+        return Err(Error::InvalidConfig(format!(
+            "{label} must have mode {mode:04o}"
+        )));
+    }
+    // SAFETY: `geteuid` has no preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(Error::InvalidConfig(format!(
+            "{label} must be owned by the current user"
+        )));
+    }
+    Ok(())
+}
+
 /// Recovered output set from one interrupted watch job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveredArtifact {
@@ -1576,7 +1613,7 @@ mod tests {
         SCHEMA_VERSION_V1,
     };
     use crate::selection::{Quality, View};
-    use tempfile::tempdir;
+    use crate::test_support::private_tempdir as tempdir;
 
     fn sample_lecture() -> ManifestLecture {
         ManifestLecture {
@@ -1592,6 +1629,30 @@ mod tests {
             institute: "Inst".into(),
             no_audio: false,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn library_rejects_non_private_and_symlink_state_paths() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempdir().unwrap();
+        let state = dir.path().join("state");
+        let db = state.join("library.db");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Library::open(&db).is_err());
+        assert!(!db.exists());
+
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.path().join("linked-state");
+        symlink(&state, &link).unwrap();
+        assert!(Library::open(&link.join("library.db")).is_err());
+        assert!(!db.exists());
+
+        drop(Library::open(&db).unwrap());
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(Library::open(&db).is_err());
     }
 
     #[test]

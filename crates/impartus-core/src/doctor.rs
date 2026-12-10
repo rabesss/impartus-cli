@@ -208,55 +208,12 @@ fn check_token(path: &Path) -> DoctorCheck {
 }
 
 fn check_state_dir(dir: &Path) -> DoctorCheck {
-    if !dir.exists() {
-        if let Err(e) = fs::create_dir_all(dir) {
-            return DoctorCheck {
-                name: "state".into(),
-                status: CheckStatus::Fail,
-                detail: format!("cannot create state dir: {e}"),
-            };
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-        }
-    }
-    let meta = match fs::symlink_metadata(dir) {
-        Ok(m) => m,
-        Err(e) => {
-            return DoctorCheck {
-                name: "state".into(),
-                status: CheckStatus::Fail,
-                detail: format!("cannot stat state dir: {e}"),
-            };
-        }
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    if let Err(err) = crate::library::prepare_private_state_dir(dir) {
         return DoctorCheck {
             name: "state".into(),
             status: CheckStatus::Fail,
-            detail: format!("state dir is not a real directory: {}", dir.display()),
+            detail: format!("{}: {err}", dir.display()),
         };
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if meta.permissions().mode() & 0o777 != 0o700 {
-            return DoctorCheck {
-                name: "state".into(),
-                status: CheckStatus::Fail,
-                detail: format!("state dir {} must have 0700 permissions", dir.display()),
-            };
-        }
-        // SAFETY: `geteuid` has no preconditions.
-        if meta.uid() != unsafe { libc::geteuid() } {
-            return DoctorCheck {
-                name: "state".into(),
-                status: CheckStatus::Fail,
-                detail: format!("state dir {} is not owned by current user", dir.display()),
-            };
-        }
     }
 
     let probe = dir.join(format!(".doctor-probe-{}", Uuid::new_v4().simple()));

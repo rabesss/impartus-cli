@@ -5,7 +5,16 @@ use impartus_core::artifact::{
 use impartus_core::library::Library;
 use serde_json::Value;
 use std::fs;
-use tempfile::tempdir;
+
+fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir()
+}
 
 fn s(items: &[&str]) -> Vec<String> {
     items.iter().map(|v| (*v).to_string()).collect()
@@ -71,6 +80,43 @@ async fn static_help_json_and_version_contract() {
     let lh: Value = serde_json::from_str(&lib_help.stdout).unwrap();
     assert_eq!(lh["meta"]["command"], "library.verify");
     assert_eq!(lh["data"]["command"], "library.verify");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_checks_runtime_config_and_token_paths() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("config.json");
+    let token = dir.path().join("custom.token");
+    fs::write(&config, br#"{"tokenCachePath":"custom.token"}"#).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&token, b"fixture-token").unwrap();
+    fs::set_permissions(&token, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_impartus"))
+        .current_dir(dir.path())
+        .env_remove("IMPARTUS_TOKEN_CACHE")
+        .args(["doctor", "--json", "--state-dir", "state"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let token_check = report["data"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["name"] == "token")
+        .unwrap();
+    assert_eq!(token_check["status"], "fail");
+    assert!(
+        token_check["detail"]
+            .as_str()
+            .unwrap()
+            .contains("custom.token")
+    );
 }
 
 #[tokio::test]

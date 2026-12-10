@@ -22,7 +22,9 @@ use crate::config::{Config, WatchTarget};
 use crate::downloader::{DownloadLectureOptions, download_lecture, plan_join_result};
 use crate::error::{Error, Result};
 use crate::events::{Event, EventLecture, EventTarget, EventType, EventWriter, scrub_text};
-use crate::library::{ClaimedWatchJob, ExpectedArtifact, JobKind, Library, VerifyOptions};
+use crate::library::{
+    ClaimedWatchJob, ExpectedArtifact, JobKind, Library, VerifyOptions, prepare_private_state_dir,
+};
 use crate::lockfile::LockFile;
 use crate::models::{Course, Lecture};
 use crate::selection::{AudioFormat, Quality, View};
@@ -126,12 +128,13 @@ pub async fn run_watch<W: Write + Send>(
     }
     let effective = watch_effective_config(cfg)?;
     let once = opts.once || opts.dry_run || opts.force;
-    let lock_path = opts
+    let state_dir = opts
         .library_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .join("watch.lock");
+        .unwrap_or_else(|| Path::new("."));
+    prepare_private_state_dir(state_dir)?;
+    let lock_path = state_dir.join("watch.lock");
     let _lock = LockFile::try_acquire(&lock_path)?;
     let mut lib = Library::open(&opts.library_path)?;
 
@@ -813,6 +816,7 @@ mod tests {
     use crate::artifact::ManifestSelection;
     use crate::library::{ExpectedFile, JobStatus};
     use crate::secrets::SecretString;
+    use crate::test_support::private_tempdir as tempdir;
     use bytes::Bytes;
     use http::{Request, Response, StatusCode};
     use http_body_util::Full;
@@ -824,7 +828,6 @@ mod tests {
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tempfile::tempdir;
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
 
