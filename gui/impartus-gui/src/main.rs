@@ -61,7 +61,9 @@ fn on_key(s: &mut AppState, event: &KeyEvent, _: &mut Tx) -> bool {
 
 fn main() {
     let spec = AppSpec {
-        min_size: Some((920.0, 600.0)),
+        // The toolbar's fixed-width controls (brand, 240px search, two segmented pickers,
+        // library/refresh/theme/account buttons) need ~1118px; 920px clipped the right side.
+        min_size: Some((1140.0, 640.0)),
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         setup: Some(setup),
