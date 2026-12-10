@@ -50,7 +50,7 @@ pub struct Course {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lecture {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_nullable_description")]
     pub subject_description: String,
     #[serde(default)]
     pub session_name: String,
@@ -122,6 +122,14 @@ pub struct Lecture {
     pub session_id: i64,
     #[serde(default)]
     pub last_position: i64,
+}
+
+// The live API sends null when a description is absent. Keep the normalized
+// empty-string representation used by Go and the CLI's JSON consumers.
+fn deserialize_nullable_description<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<String, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

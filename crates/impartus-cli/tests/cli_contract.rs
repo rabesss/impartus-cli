@@ -375,6 +375,7 @@ async fn courses_lectures_watch_download_and_play_cli_contracts() {
                         "ttid": 501,
                         "seqNo": 1,
                         "topic": "Virtual Memory",
+                        "subjectDescription": null,
                         "instituteId": 7,
                         "subjectId": 10,
                         "sessionId": 20,
