@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["impartus-gui"]
+
+# Isolated workspace for `anomalyco/rune` (pinned to rev 511ae33627a27b5e90af2b559a64f9eb44e80751).
+# Keeping Rune's 5 required `[patch.crates-io]` overrides here keeps the root
+# `impartus-core` and `impartus-cli` workspace minimal, TUI-free, and static-musl clean.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "511ae33627a27b5e90af2b559a64f9eb44e80751" }
+naga = { git = "https://github.com/anomalyco/rune.git", rev = "511ae33627a27b5e90af2b559a64f9eb44e80751" }
+winit = { git = "https://github.com/anomalyco/rune.git", rev = "511ae33627a27b5e90af2b559a64f9eb44e80751" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "511ae33627a27b5e90af2b559a64f9eb44e80751" }
+parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "511ae33627a27b5e90af2b559a64f9eb44e80751" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

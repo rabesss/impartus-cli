@@ -31,6 +31,14 @@
 !ui/test/*.ts
 !ui/scripts/*.ts
 
+# Rust workspace (impartus-core, impartus-cli) and isolated Rune GUI workspace
+!/Cargo.toml
+!/Cargo.lock
+!crates/**
+!gui/Cargo.toml
+!gui/Cargo.lock
+!gui/impartus-gui/**
+
 !/CHANGELOG.md
 !/Dockerfile
 !README.md
@@ -59,6 +67,8 @@
 # OpenTUI dependencies and compiled sidecars stay local.
 ui/node_modules/
 ui/dist/
+/target/
+/gui/target/
 
 # Build/coverage artifacts
 coverage*.out
