@@ -59,11 +59,13 @@ fn on_key(s: &mut AppState, event: &KeyEvent, _: &mut Tx) -> bool {
     s.handle_key(event)
 }
 
+const MIN_WINDOW_SIZE: (f32, f32) = (1140.0, 640.0);
+
 fn main() {
     let spec = AppSpec {
         // The toolbar's fixed-width controls (brand, 240px search, two segmented pickers,
         // library/refresh/theme/account buttons) need ~1118px; 920px clipped the right side.
-        min_size: Some((1140.0, 640.0)),
+        min_size: Some(MIN_WINDOW_SIZE),
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         setup: Some(setup),
@@ -140,6 +142,31 @@ mod tests {
             assert_eq!(st.selected_view, View::Both);
         }
         rt.frame(0.0);
+
+        // The declared minimum window size must fit the whole toolbar, including the
+        // wider Live "Account" label that replaces "Sign In".
+        let mut live_st = AppState::demo_catalog();
+        live_st.mode = ConnectionMode::Live;
+        let mut live_rt = Runtime::new(live_st, ui::view, MIN_WINDOW_SIZE, Env::new(true, 1.0));
+        live_rt.frame(0.0);
+        let live_dump = format!("{:?}", live_rt.accessibility_tree());
+        assert!(live_dump.contains("Account"), "missing Live account label");
+        let (toolbar, _) = live_rt
+            .presented("top-toolbar")
+            .expect("toolbar must be laid out");
+        let (account, _) = live_rt
+            .presented("account-btn")
+            .expect("account button must be laid out");
+        assert!(account[2] > 0.0, "Live account button has no width");
+        assert!(
+            toolbar[0] + toolbar[2] <= MIN_WINDOW_SIZE.0 + 0.5,
+            "toolbar {toolbar:?} exceeds minimum window width {:?}",
+            MIN_WINDOW_SIZE.0
+        );
+        assert!(
+            account[0] + account[2] <= toolbar[0] + toolbar[2] + 0.5,
+            "Live account button {account:?} is clipped by toolbar {toolbar:?} at {MIN_WINDOW_SIZE:?}"
+        );
     }
 
     #[test]
@@ -288,6 +315,9 @@ mod tests {
 
         let mut st = AppState::demo_catalog();
         st.selected_view = View::Both;
+        // Entering demo already invalidates any earlier request sequence; this stream is
+        // the current request for the test.
+        st.stream_request_seq = ready.request_id;
         st.mount_ready_stream(ready);
         assert!(st.active_stream.as_ref().unwrap().secondary.is_some());
         assert!(!st.active_stream.as_ref().unwrap().primary.muted());

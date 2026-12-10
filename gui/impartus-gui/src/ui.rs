@@ -774,8 +774,9 @@ fn lecture_drawer(s: &AppState, k: &Kit) -> El {
             stick_bottom: false,
         });
 
-    if let Some(loading_sub) = s.loading_lectures_for
-        && s.active_course().map(|c| c.subject_id) == Some(loading_sub)
+    if let Some((loading_subject, loading_session)) = s.loading_lectures_for
+        && s.active_course().map(|c| (c.subject_id, c.session_id))
+            == Some((loading_subject, loading_session))
         && lectures.is_empty()
     {
         list = list.child(
@@ -1008,14 +1009,14 @@ fn push_auth_dialog(s: &AppState, k: &Kit, dark: bool, overlays: &mut Vec<El>) {
     .build(k)
     .key("auth-remember-btn");
 
-    let sign_in_btn = Button::new(if s.mode == ConnectionMode::Authenticating {
+    let sign_in_btn = Button::new(if s.auth_in_flight {
         "Signing in…"
     } else {
         "Sign In"
     })
     .variant(ButtonVariant::Contrast)
     .control_size(ControlSize::Regular)
-    .disabled(s.mode == ConnectionMode::Authenticating)
+    .disabled(s.auth_in_flight)
     .on_press(|st: &mut AppState| st.submit_sign_in())
     .build(k)
     .key("auth-submit-btn");

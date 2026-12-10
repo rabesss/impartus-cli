@@ -25,6 +25,8 @@ use impartus_core::stream::{AudioStreamMode, PlaybackStream, StreamOptions, Stre
 use impartus_core::watch::{CycleResult, WatchOptions, run_watch};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::sync::watch as tokio_watch;
@@ -104,6 +106,64 @@ struct WatchResult {
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+/// Target for `--events` NDJSON. `Buffered` preserves `run()`'s captured-stream
+/// contract; `Streamed` delivers each line to the caller as it is emitted so
+/// long-running commands (watch) never retain an unbounded event log.
+enum EventSink<W: Write> {
+    Buffered(Vec<u8>),
+    Streamed(W),
+}
+
+impl<W: Write> Write for EventSink<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Buffered(buffer) => buffer.write(buf),
+            Self::Streamed(sink) => sink.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Buffered(buffer) => buffer.flush(),
+            Self::Streamed(sink) => sink.flush(),
+        }
+    }
+}
+
+fn event_writer_for<W: Write + Send>(
+    enabled: bool,
+    stream: &mut Option<W>,
+) -> Option<EventWriter<EventSink<W>>> {
+    if !enabled {
+        return None;
+    }
+    let sink = match stream.take() {
+        Some(sink) => EventSink::Streamed(sink),
+        None => EventSink::Buffered(Vec::new()),
+    };
+    Some(EventWriter::new(sink))
+}
+
+/// Consumes the writer and returns buffered NDJSON; streamed events were
+/// already delivered, so their text must not be repeated by the caller.
+fn finish_event_stream<W: Write>(writer: EventWriter<EventSink<W>>) -> String {
+    match writer.into_inner() {
+        Ok(EventSink::Buffered(buffer)) => String::from_utf8(buffer).unwrap_or_default(),
+        Ok(EventSink::Streamed(_)) | Err(_) => String::new(),
+    }
+}
+
+fn record_event_error(
+    result: impartus_core::error::Result<()>,
+    delivery_error: &mut Option<String>,
+) {
+    if let Err(e) = result {
+        if delivery_error.is_none() {
+            *delivery_error = Some(scrub_text(&e.to_string()));
+        }
+    }
 }
 
 #[derive(Debug, Parser)]
@@ -284,55 +344,101 @@ async fn connect_and_login(cfg: &Config) -> Result<ImpartusClient, String> {
     Ok(client)
 }
 
+fn unique_institute_scope(institutes: &HashSet<i64>) -> Result<i64, String> {
+    if institutes.len() > 1 {
+        return Err("ambiguous institute scope for selected lectures".into());
+    }
+    Ok(institutes.iter().next().copied().unwrap_or(0))
+}
+
+/// Validates the selected subject/session against positive upstream values,
+/// then fills omitted institute scope from the unambiguous selection or the
+/// matching course-catalog entry, matching Go `client.ResolveLectureScope`.
 async fn resolve_lecture_scope(
     client: &ImpartusClient,
     lectures: &mut [Lecture],
     subject_id: i64,
     session_id: i64,
-) {
-    for lec in lectures.iter_mut() {
-        if lec.subject_id <= 0 {
-            lec.subject_id = subject_id;
+) -> Result<(), String> {
+    let mut known_institutes = HashSet::new();
+    let mut missing_institute = false;
+    for lec in lectures.iter() {
+        if lec.subject_id > 0 && lec.subject_id != subject_id {
+            return Err(format!("subject scope mismatch for lecture {}", lec.ttid));
         }
-        if lec.session_id <= 0 {
-            lec.session_id = session_id;
+        if lec.session_id > 0 && lec.session_id != session_id {
+            return Err(format!("session scope mismatch for lecture {}", lec.ttid));
+        }
+        if lec.institute_id > 0 {
+            known_institutes.insert(lec.institute_id);
+        } else {
+            missing_institute = true;
         }
     }
-    if lectures.iter().any(|l| l.institute_id <= 0) {
-        if let Ok(courses) = client.get_courses().await {
-            if let Some(course) = courses
-                .iter()
-                .find(|c| c.subject_id == subject_id && c.session_id == session_id)
+    let mut institute_id = unique_institute_scope(&known_institutes)?;
+    if missing_institute && institute_id == 0 {
+        let courses = client
+            .get_courses()
+            .await
+            .map_err(|e| format!("resolve missing institute scope from course catalog: {e}"))?;
+        let mut catalog_institutes = HashSet::new();
+        for course in &courses {
+            if course.subject_id == subject_id
+                && course.session_id == session_id
+                && course.institute_id > 0
             {
-                if course.institute_id > 0 {
-                    for lec in lectures.iter_mut() {
-                        if lec.institute_id <= 0 {
-                            lec.institute_id = course.institute_id;
-                        }
-                    }
-                }
+                catalog_institutes.insert(course.institute_id);
             }
         }
+        institute_id = unique_institute_scope(&catalog_institutes)?;
+    }
+    if missing_institute && institute_id == 0 {
+        return Err(format!(
+            "cannot resolve institute scope for subject={subject_id} session={session_id}"
+        ));
     }
     for lec in lectures.iter_mut() {
-        if lec.institute_id <= 0 {
-            lec.institute_id = 1;
+        lec.subject_id = subject_id;
+        lec.session_id = session_id;
+        if lec.institute_id == 0 {
+            lec.institute_id = institute_id;
         }
     }
+    Ok(())
 }
 
-fn spawn_ctrl_c_watcher() -> tokio_watch::Receiver<bool> {
+fn spawn_ctrl_c_watcher() -> io::Result<tokio_watch::Receiver<bool>> {
+    #[cfg(unix)]
+    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    #[cfg(windows)]
+    let mut signal = tokio::signal::windows::ctrl_c()?;
     let (tx, rx) = tokio_watch::channel(false);
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            let _ = tx.send(true);
+        tokio::select! {
+            Some(()) = signal.recv() => { let _ = tx.send(true); }
+            _ = tx.closed() => {}
         }
     });
-    rx
+    Ok(rx)
 }
 
 /// Executes the CLI with `args` (excluding argv[0]) and returns structured exit code + streams.
+/// `--events` output is buffered into `CliOutcome::stdout` for programmatic callers.
 pub async fn run(raw_args: &[String]) -> CliOutcome {
+    run_with_event_stream(raw_args, None::<io::Sink>).await
+}
+
+/// Executes the CLI, delivering `--events` NDJSON synchronously to `sink`
+/// instead of buffering it. Non-event commands ignore `sink`; event output is
+/// not repeated in `CliOutcome::stdout`.
+pub async fn run_streaming<W: Write + Send>(raw_args: &[String], sink: W) -> CliOutcome {
+    run_with_event_stream(raw_args, Some(sink)).await
+}
+
+async fn run_with_event_stream<W: Write + Send>(
+    raw_args: &[String],
+    mut event_stream: Option<W>,
+) -> CliOutcome {
     let (args, json_mode) = strip_global_json_flag(raw_args);
 
     // No-arg behavior: `--json` emits root capability envelope; bare invocation prints help to stderr and exits 2.
@@ -615,7 +721,9 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
                     Err(e) => return format_err("download", json_mode, 1, &e.to_string()),
                 }
             };
-            resolve_lecture_scope(&client, &mut selected, subject, session).await;
+            if let Err(e) = resolve_lecture_scope(&client, &mut selected, subject, session).await {
+                return format_err("download", json_mode, 1, &e);
+            }
             let total_lectures = selected.len() + filtered_count;
 
             let db_path = library_path.unwrap_or_else(default_library_path);
@@ -626,12 +734,13 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
             let mut artifacts: Vec<Manifest> = Vec::new();
             let mut outcomes: Vec<LectureOutcome> = Vec::new();
             let job_id = format!("job-dl-{}", Utc::now().timestamp_millis());
-            let mut event_writer = events.then(|| EventWriter::new(Vec::<u8>::new()));
+            let mut event_writer = event_writer_for(events, &mut event_stream);
+            let mut delivery_error: Option<String> = None;
 
             if let Some(w) = event_writer.as_mut() {
                 let mut ev = Event::new(EventType::JobStarted, &job_id, "download");
                 ev.status = "running".into();
-                let _ = w.emit(ev);
+                record_event_error(w.emit(ev), &mut delivery_error);
             }
 
             let mut first_err: Option<String> = None;
@@ -688,7 +797,7 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
                         seq_no: lec.seq_no,
                         topic: lec.topic.clone(),
                     });
-                    let _ = w.emit(ev);
+                    record_event_error(w.emit(ev), &mut delivery_error);
                 }
 
                 match download_lecture(
@@ -726,7 +835,7 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
                             ev.artifact_id = done.manifest.artifact_id.clone();
                             ev.artifact = Some(done.manifest.clone());
                             ev.outputs = paths.clone();
-                            let _ = w.emit(ev);
+                            record_event_error(w.emit(ev), &mut delivery_error);
                         }
                         outcomes.push(LectureOutcome {
                             ttid: lec.ttid,
@@ -743,7 +852,7 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
                             let mut ev = Event::new(EventType::LectureFailed, &job_id, "download");
                             ev.artifact_id = aid.clone();
                             ev.error = scrubbed.clone();
-                            let _ = w.emit(ev);
+                            record_event_error(w.emit(ev), &mut delivery_error);
                         }
                         outcomes.push(LectureOutcome {
                             ttid: lec.ttid,
@@ -761,19 +870,24 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
 
             if let Some(w) = event_writer {
                 if let Some(err_msg) = &first_err {
-                    let _ = w.emit(Event::failure(&job_id, "download", err_msg, Utc::now()));
+                    record_event_error(
+                        w.emit(Event::failure(&job_id, "download", err_msg, Utc::now())),
+                        &mut delivery_error,
+                    );
                 } else {
                     let mut ev = Event::new(EventType::JobCompleted, &job_id, "download");
                     ev.status = "completed".into();
                     ev.artifacts = artifacts.clone();
                     ev.outputs = output_paths.clone();
-                    let _ = w.emit(ev);
+                    record_event_error(w.emit(ev), &mut delivery_error);
                 }
-                let stream_text = w
-                    .into_inner()
-                    .ok()
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .unwrap_or_default();
+                let stream_text = finish_event_stream(w);
+                if let Some(delivery) = delivery_error {
+                    return CliOutcome::err_stderr(
+                        1,
+                        format!("error: failed to deliver download event: {delivery}\n"),
+                    );
+                }
                 if first_err.is_some() {
                     return CliOutcome {
                         exit_code: 1,
@@ -908,40 +1022,34 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
                 producer: default_producer(),
                 job_id: format!("job-watch-{}", Utc::now().timestamp_millis()),
             };
-            let cancel_rx = spawn_ctrl_c_watcher();
-            let mut event_writer = events.then(|| EventWriter::new(Vec::<u8>::new()));
+            let cancel_rx = match spawn_ctrl_c_watcher() {
+                Ok(rx) => rx,
+                Err(e) => return format_err("watch", json_mode, 1, &e.to_string()),
+            };
+            let watch_job_id = opts.job_id.clone();
+            let mut event_writer = event_writer_for(events, &mut event_stream);
 
             match run_watch(&cfg, &client, opts, event_writer.as_mut(), Some(cancel_rx)).await {
                 Ok(cycle) => {
-                    if let Some(w) = event_writer {
-                        let stream_text = w
-                            .into_inner()
-                            .ok()
-                            .and_then(|b| String::from_utf8(b).ok())
-                            .unwrap_or_default();
-                        if cycle.failed > 0 {
-                            return CliOutcome {
-                                exit_code: 1,
-                                stdout: stream_text,
-                                stderr: String::new(),
-                            };
-                        }
-                        return CliOutcome::ok_stdout(stream_text);
-                    }
-                    let status = if cycle.failed > 0 {
-                        "failed"
+                    let (status, code, error) = if cycle.canceled {
+                        ("canceled", 130, "watch canceled")
+                    } else if cycle.failed > 0 {
+                        ("failed", 1, "one or more watch lectures failed")
                     } else {
-                        "completed"
+                        ("completed", 0, "")
                     };
+                    if let Some(w) = event_writer {
+                        return CliOutcome {
+                            exit_code: code,
+                            stdout: finish_event_stream(w),
+                            stderr: String::new(),
+                        };
+                    }
                     let payload = WatchResult { status, cycle };
                     if json_mode {
-                        if payload.cycle.failed > 0 {
-                            let env = JsonEnvelope::error_with_data(
-                                "watch",
-                                payload,
-                                "one or more watch lectures failed",
-                            );
-                            return CliOutcome::err_stderr(1, emit_json(&env));
+                        if code != 0 {
+                            let env = JsonEnvelope::error_with_data("watch", payload, error);
+                            return CliOutcome::err_stderr(code, emit_json(&env));
                         }
                         let env = JsonEnvelope::success("watch", payload);
                         return CliOutcome::ok_stdout(emit_json(&env));
@@ -954,13 +1062,41 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
                         payload.cycle.downloaded,
                         payload.cycle.failed
                     );
-                    if payload.cycle.failed > 0 {
-                        CliOutcome::err_stderr(1, summary)
+                    if code != 0 {
+                        CliOutcome::err_stderr(code, summary)
                     } else {
                         CliOutcome::ok_stdout(summary)
                     }
                 }
-                Err(e) => format_err("watch", json_mode, 1, &e.to_string()),
+                Err(e) => {
+                    if let Some(w) = event_writer {
+                        let mut delivery_error = None;
+                        if !w.terminal_emitted() {
+                            record_event_error(
+                                w.emit(Event::failure(
+                                    &watch_job_id,
+                                    "watch",
+                                    &e.to_string(),
+                                    Utc::now(),
+                                )),
+                                &mut delivery_error,
+                            );
+                        }
+                        let stream_text = finish_event_stream(w);
+                        if let Some(delivery) = delivery_error {
+                            return CliOutcome::err_stderr(
+                                1,
+                                format!("error: failed to deliver watch event: {delivery}\n"),
+                            );
+                        }
+                        return CliOutcome {
+                            exit_code: 1,
+                            stdout: stream_text,
+                            stderr: String::new(),
+                        };
+                    }
+                    format_err("watch", json_mode, 1, &e.to_string())
+                }
             }
         }
 
@@ -1356,6 +1492,31 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PlaybackEnd {
+    /// mpv redirects playlist-like entries and continues playback.
+    Continue,
+    /// Playback ended cleanly.
+    End,
+    /// Playback ended with a terminal error.
+    Fail(&'static str),
+}
+
+/// Classifies an mpv `end-file` event matching Go `playbackEndResult`: only
+/// eof/stop/quit are clean, redirect continues, and every other reason
+/// (including `error` and unknown peer-controlled reasons) is a failure.
+fn classify_playback_end(reason: Option<&str>, auth_error: Option<bool>) -> PlaybackEnd {
+    match reason {
+        Some("eof") | Some("stop") | Some("quit") => PlaybackEnd::End,
+        Some("redirect") => PlaybackEnd::Continue,
+        Some("error") if auth_error == Some(true) => {
+            PlaybackEnd::Fail("mpv playback failed: upstream authorization failed")
+        }
+        Some("error") => PlaybackEnd::Fail("mpv playback failed"),
+        _ => PlaybackEnd::Fail("mpv playback ended unexpectedly"),
+    }
+}
+
 #[cfg(unix)]
 async fn play_supervised_ipc(
     stream: &mut PlaybackStream,
@@ -1432,10 +1593,17 @@ async fn play_supervised_ipc(
                         }
                     }
                     "end-file" => {
-                        if event.reason.as_deref() == Some("eof") {
-                            reached_eof = true;
+                        match classify_playback_end(event.reason.as_deref(), event.auth_error) {
+                            PlaybackEnd::Continue => {}
+                            PlaybackEnd::End => {
+                                reached_eof = event.reason.as_deref() == Some("eof");
+                                break;
+                            }
+                            PlaybackEnd::Fail(msg) => {
+                                stream_err = Some(msg.to_string());
+                                break;
+                            }
                         }
-                        break;
                     }
                     "shutdown" => break,
                     _ => {}
@@ -1446,16 +1614,12 @@ async fn play_supervised_ipc(
 
     let _ = session.close().await;
 
-    if let Some(store) = progress_store {
-        if last_pos > 0.0 || reached_eof {
-            if let Ok(entry) =
-                store.upsert(lecture.ttid, last_pos, duration, reached_eof, view, quality)
-            {
-                if let Ok(mut lib) = Library::open(library_path) {
-                    let _ = StreamProgressStore::sync_to_library(&mut lib, &entry);
-                }
-            }
-        }
+    if let Some(store) = progress_store.filter(|_| last_pos > 0.0 || reached_eof) {
+        let _ = store
+            .upsert(lecture.ttid, last_pos, duration, reached_eof, view, quality)
+            .and_then(|entry| {
+                StreamProgressStore::sync_to_library(&mut Library::open(library_path)?, &entry)
+            });
     }
 
     if let Some(err) = stream_err {
@@ -1519,5 +1683,37 @@ fn format_err(command: &str, json_mode: bool, exit_code: i32, msg: &str) -> CliO
         CliOutcome::err_stderr(exit_code, emit_json(&env))
     } else {
         CliOutcome::err_stderr(exit_code, format!("error: {}\n", scrub_text(msg)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlaybackEnd, classify_playback_end};
+
+    #[test]
+    fn end_file_error_is_not_a_clean_playback_end() {
+        assert_eq!(
+            classify_playback_end(Some("error"), None),
+            PlaybackEnd::Fail("mpv playback failed")
+        );
+        assert_eq!(
+            classify_playback_end(Some("error"), Some(true)),
+            PlaybackEnd::Fail("mpv playback failed: upstream authorization failed")
+        );
+        assert_eq!(
+            classify_playback_end(Some("peer-controlled"), None),
+            PlaybackEnd::Fail("mpv playback ended unexpectedly")
+        );
+        assert_eq!(
+            classify_playback_end(None, None),
+            PlaybackEnd::Fail("mpv playback ended unexpectedly")
+        );
+        assert_eq!(classify_playback_end(Some("eof"), None), PlaybackEnd::End);
+        assert_eq!(classify_playback_end(Some("stop"), None), PlaybackEnd::End);
+        assert_eq!(classify_playback_end(Some("quit"), None), PlaybackEnd::End);
+        assert_eq!(
+            classify_playback_end(Some("redirect"), None),
+            PlaybackEnd::Continue
+        );
     }
 }

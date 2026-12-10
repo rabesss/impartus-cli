@@ -925,9 +925,9 @@ pub struct StreamProgressEntry {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StreamProgressFile {
+struct StreamProgressFile<T = BTreeMap<i64, StreamProgressEntry>> {
     schema_version: i32,
-    entries: BTreeMap<i64, StreamProgressEntry>,
+    entries: T,
 }
 
 /// Atomic JSON store for stream-only resume positions keyed by `ttid`.
@@ -985,11 +985,37 @@ impl StreamProgressStore {
         last_view: View,
         last_quality: Quality,
     ) -> Result<StreamProgressEntry> {
-        let prev_completed = self
-            .entries
-            .get(&ttid)
-            .map(|e| e.completed)
-            .unwrap_or(false);
+        // Atomic rename protects readers, not writers that loaded an older snapshot.
+        // Lock a separate, stable inode and reload before merging this checkpoint.
+        let mut lock_path = self.path.clone();
+        lock_path.as_mut_os_string().push(".lock");
+        let parent = lock_path.parent().filter(|p| !p.as_os_str().is_empty());
+        if let Some(parent) = parent {
+            fs::create_dir_all(parent)?;
+        }
+        if fs::symlink_metadata(&lock_path).is_ok_and(|meta| !meta.is_file()) {
+            return Err(Error::InvalidConfig(
+                "invalid stream progress lock file".into(),
+            ));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let lock = options.open(lock_path)?;
+        if !lock.metadata()?.is_file() {
+            return Err(Error::InvalidConfig(
+                "invalid stream progress lock file".into(),
+            ));
+        }
+        fs4::fs_std::FileExt::lock_exclusive(&lock)?;
+        let mut latest = Self::load(self.path.clone())?;
+        let prev_completed = latest.entries.get(&ttid).is_some_and(|e| e.completed);
         let pos = if position_seconds.is_finite() {
             position_seconds.max(0.0)
         } else {
@@ -1010,12 +1036,13 @@ impl StreamProgressStore {
             last_quality: last_quality.as_str().to_string(),
             updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
         };
-        self.entries.insert(ttid, entry.clone());
-        self.save()?;
+        latest.entries.insert(ttid, entry.clone());
+        latest.save()?;
+        self.entries = latest.entries;
         Ok(entry)
     }
 
-    pub fn save(&self) -> Result<()> {
+    fn save(&self) -> Result<()> {
         if let Ok(meta) = fs::symlink_metadata(&self.path) {
             if meta.file_type().is_symlink() || !meta.is_file() {
                 return Err(Error::InvalidConfig(
@@ -1033,7 +1060,7 @@ impl StreamProgressStore {
         }
         let payload = StreamProgressFile {
             schema_version: 1,
-            entries: self.entries.clone(),
+            entries: &self.entries,
         };
         let mut bytes = serde_json::to_vec_pretty(&payload)?;
         bytes.push(b'\n');
@@ -1298,6 +1325,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("stream-progress.json");
         let mut store = StreamProgressStore::load(path.clone()).unwrap();
+        let mut stale_store = StreamProgressStore::load(path.clone()).unwrap();
         let e1 = store
             .upsert(42, 120.0, 1000.0, false, View::Left, Quality::P720)
             .unwrap();
@@ -1306,14 +1334,18 @@ mod tests {
             .upsert(42, 960.0, 1000.0, false, View::Right, Quality::P720)
             .unwrap();
         assert!(e2.completed, "watching >=95% marks completed");
-        // Rewinding later keeps completed sticky.
-        let e3 = store
+        stale_store
+            .upsert(56, 45.0, 500.0, false, View::Right, Quality::P450)
+            .unwrap();
+        // A rewind from another process must keep the newer completion and other entry.
+        let e3 = stale_store
             .upsert(42, 15.0, 1000.0, false, View::Left, Quality::P450)
             .unwrap();
         assert!(e3.completed);
         assert_eq!(e3.position_seconds, 15.0);
 
         let reloaded = StreamProgressStore::load(path).unwrap();
+        assert_eq!(reloaded.get(56).unwrap().position_seconds, 45.0);
         let saved = reloaded.get(42).unwrap();
         assert!(saved.completed);
         assert_eq!(saved.last_view, "left");

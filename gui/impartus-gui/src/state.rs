@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crate::backend::{BackendBridge, BackendEvent, ReadyStream, index_manifests_by_ttid};
+use crate::backend::{
+    AuthRequest, BackendBridge, BackendEvent, ReadyStream, index_manifests_by_ttid,
+};
 
 pub const PLAYBACK_RATES: &[f32] = &[0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -70,6 +72,17 @@ impl ActiveStream {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PendingAuth {
+    attempt_id: u64,
+    prior_mode: ConnectionMode,
+}
+
+fn same_account(a: &Config, b: &Config) -> bool {
+    a.username.trim() == b.username.trim()
+        && a.base_url.trim().trim_end_matches('/') == b.base_url.trim().trim_end_matches('/')
+}
+
 pub struct AppState {
     pub bridge: BackendBridge,
     pub rx: mpsc::Receiver<BackendEvent>,
@@ -88,13 +101,17 @@ pub struct AppState {
     pub password_input: TextEdit,
     pub remember_config: bool,
     pub auth_error: Option<String>,
+    pub auth_in_flight: bool,
+    auth_attempt_seq: u64,
+    pending_auth: Option<PendingAuth>,
 
     pub courses: Vec<Course>,
-    pub lectures_by_subject: HashMap<i64, Vec<Lecture>>,
+    pub lectures_by_scope: HashMap<(i64, i64), Vec<Lecture>>,
     pub selected_course: usize,
     pub search_input: TextEdit,
     pub library_only: bool,
-    pub loading_lectures_for: Option<i64>,
+    pub loading_lectures_for: Option<(i64, i64)>,
+    catalog_epoch: u64,
 
     pub library_manifests: Vec<Manifest>,
     pub manifests_by_ttid: HashMap<i64, Vec<Manifest>>,
@@ -141,12 +158,16 @@ impl AppState {
             password_input: TextEdit::new(""),
             remember_config: true,
             auth_error: None,
+            auth_in_flight: false,
+            auth_attempt_seq: 0,
+            pending_auth: None,
             courses: Vec::new(),
-            lectures_by_subject: HashMap::new(),
+            lectures_by_scope: HashMap::new(),
             selected_course: 0,
             search_input: TextEdit::new(""),
             library_only: false,
             loading_lectures_for: None,
+            catalog_epoch: 0,
             library_manifests: Vec::new(),
             manifests_by_ttid: HashMap::new(),
             progress_by_ttid: BTreeMap::new(),
@@ -182,6 +203,10 @@ impl AppState {
         self.show_auth_modal = false;
         self.auth_error = None;
         self.error_banner = None;
+        self.auth_in_flight = false;
+        self.pending_auth = None;
+        self.invalidate_pending_stream();
+        self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
         self.status_banner =
             Some("Demo mode — click Sign In to stream live Impartus lectures".into());
 
@@ -233,9 +258,9 @@ impl AppState {
             },
         ];
 
-        self.lectures_by_subject.clear();
-        self.lectures_by_subject.insert(
-            101,
+        self.lectures_by_scope.clear();
+        self.lectures_by_scope.insert(
+            (101, 2026),
             vec![
                 Lecture {
                     ttid: 9003,
@@ -275,8 +300,8 @@ impl AppState {
                 },
             ],
         );
-        self.lectures_by_subject.insert(
-            202,
+        self.lectures_by_scope.insert(
+            (202, 2026),
             vec![
                 Lecture {
                     ttid: 9102,
@@ -305,8 +330,8 @@ impl AppState {
                 },
             ],
         );
-        self.lectures_by_subject.insert(
-            303,
+        self.lectures_by_scope.insert(
+            (303, 2026),
             vec![Lecture {
                 ttid: 9201,
                 seq_no: 1,
@@ -350,8 +375,8 @@ impl AppState {
                 {
                     return true;
                 }
-                self.lectures_by_subject
-                    .get(&c.subject_id)
+                self.lectures_by_scope
+                    .get(&(c.subject_id, c.session_id))
                     .map(|lecs| {
                         lecs.iter()
                             .any(|l| l.topic.to_ascii_lowercase().contains(&q))
@@ -369,7 +394,10 @@ impl AppState {
         let Some(course) = self.active_course() else {
             return Vec::new();
         };
-        let Some(all) = self.lectures_by_subject.get(&course.subject_id) else {
+        let Some(all) = self
+            .lectures_by_scope
+            .get(&(course.subject_id, course.session_id))
+        else {
             return Vec::new();
         };
         let q = self.search_input.text.trim().to_ascii_lowercase();
@@ -397,35 +425,56 @@ impl AppState {
         }
         self.selected_course = index;
         let course = self.courses[index].clone();
+        let scope = (course.subject_id, course.session_id);
         if self.mode == ConnectionMode::Live
-            && !self.lectures_by_subject.contains_key(&course.subject_id)
+            && !self.lectures_by_scope.contains_key(&scope)
             && let Some(client) = self.client.clone()
         {
-            self.loading_lectures_for = Some(course.subject_id);
-            self.bridge
-                .fetch_lectures(client, course.subject_id, course.session_id);
+            self.loading_lectures_for = Some(scope);
+            self.bridge.fetch_lectures(
+                client,
+                course.subject_id,
+                course.session_id,
+                self.catalog_epoch,
+            );
         }
     }
 
     pub fn refresh_catalog(&mut self) {
         if let (Some(client), Some(cfg)) = (self.client.clone(), self.config.clone()) {
             self.status_banner = Some("Refreshing courses…".into());
-            self.lectures_by_subject.clear();
+            self.lectures_by_scope.clear();
+            self.loading_lectures_for = None;
             self.bridge.refresh_courses(client, cfg);
         }
     }
 
     pub fn submit_sign_in(&mut self) {
+        if self.auth_in_flight {
+            return;
+        }
         let user = self.username_input.text.trim().to_string();
         let pass = self.password_input.text.clone();
         if user.is_empty() || pass.trim().is_empty() {
             self.auth_error = Some("Enter both email/username and password".into());
             return;
         }
-        self.mode = ConnectionMode::Authenticating;
+        self.auth_attempt_seq = self.auth_attempt_seq.wrapping_add(1);
+        let attempt_id = self.auth_attempt_seq;
+        self.pending_auth = Some(PendingAuth {
+            attempt_id,
+            prior_mode: self.mode,
+        });
+        self.auth_in_flight = true;
+        // Keep a working Live or Demo session visible while the explicit attempt runs;
+        // only sessions without a usable catalog show the connecting state.
+        if !matches!(self.mode, ConnectionMode::Live | ConnectionMode::Demo) {
+            self.mode = ConnectionMode::Authenticating;
+        }
         self.auth_error = None;
         self.error_banner = None;
         self.bridge.sign_in(
+            attempt_id,
             self.base_url_input.text.clone(),
             user,
             pass,
@@ -437,6 +486,9 @@ impl AppState {
         self.save_active_progress(false);
         self.error_banner = None;
         self.scrub_target = None;
+        // Any new lecture choice invalidates a remote stream that is still loading,
+        // including local-file and demo picks that return before requesting one.
+        self.invalidate_pending_stream();
 
         if let Some(local_path) = self.find_local_file_for_lecture(lecture.ttid, self.selected_view)
         {
@@ -456,7 +508,6 @@ impl AppState {
             return;
         };
 
-        self.stream_request_seq = self.stream_request_seq.wrapping_add(1);
         let req_id = self.stream_request_seq;
         let resume = self
             .progress_by_ttid
@@ -808,7 +859,7 @@ impl AppState {
         self.bridge.launch_external_mpv(url, pos);
     }
 
-    pub fn start_download(&mut self, lecture: Lecture) {
+    pub fn start_download(&mut self, mut lecture: Lecture) {
         if self.active_download.is_some() {
             self.status_banner = Some("A download is already running in the background".into());
             return;
@@ -817,6 +868,32 @@ impl AppState {
             self.status_banner = Some("Sign in to download lectures locally".into());
             return;
         };
+        // Core refuses to invent an institute; fill the missing scope from the course that
+        // owns this lecture so the artifact identity matches the shared library.
+        let course = self
+            .courses
+            .iter()
+            .find(|c| c.subject_id == lecture.subject_id && c.session_id == lecture.session_id)
+            .or_else(|| self.active_course())
+            .cloned();
+        let Some(course) = course else {
+            self.status_banner = Some("Select a course before downloading lectures".into());
+            return;
+        };
+        if lecture.subject_id <= 0 {
+            lecture.subject_id = course.subject_id;
+        }
+        if lecture.session_id <= 0 {
+            lecture.session_id = course.session_id;
+        }
+        if lecture.institute_id <= 0 {
+            lecture.institute_id = course.institute_id;
+        }
+        if lecture.institute_id <= 0 {
+            self.status_banner =
+                Some("Cannot resolve the course institute for this lecture".into());
+            return;
+        }
         self.active_download = Some(DownloadStatus {
             ttid: lecture.ttid,
             topic: lecture.topic.clone(),
@@ -865,6 +942,31 @@ impl AppState {
             if let Some(handle) = handle {
                 self.bridge.shutdown_stream(handle);
             }
+        }
+    }
+
+    fn invalidate_pending_stream(&mut self) {
+        self.stream_request_seq = self.stream_request_seq.wrapping_add(1);
+        self.loading_stream_topic = None;
+    }
+
+    /// Drops account-bound in-memory data before installing a different account. Local
+    /// library manifests, saved progress, playback preferences, and theme stay untouched.
+    fn reset_account_state(&mut self) {
+        self.invalidate_pending_stream();
+        self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+        self.courses.clear();
+        self.lectures_by_scope.clear();
+        self.selected_course = 0;
+        self.loading_lectures_for = None;
+        self.config = None;
+        self.client = None;
+        if self
+            .active_stream
+            .as_ref()
+            .is_some_and(|active| active.stream_handle.is_some())
+        {
+            self.teardown_active_stream();
         }
     }
 
@@ -988,43 +1090,146 @@ impl AppState {
                 }
             }
             BackendEvent::Authenticated {
+                request,
                 config,
                 client,
                 courses,
             } => {
+                if let AuthRequest::SignIn(attempt_id) = request {
+                    let matches_pending = self
+                        .pending_auth
+                        .as_ref()
+                        .is_some_and(|pending| pending.attempt_id == attempt_id);
+                    if !matches_pending {
+                        return;
+                    }
+                    self.pending_auth = None;
+                    self.auth_in_flight = false;
+                } else if self.pending_auth.is_some() {
+                    // Boot/refresh results must not race an explicit sign-in attempt.
+                    return;
+                }
+                let accepted = match request {
+                    AuthRequest::Boot => {
+                        self.client.is_none()
+                            && !matches!(self.mode, ConnectionMode::Live | ConnectionMode::Demo)
+                    }
+                    AuthRequest::Refresh => {
+                        self.mode == ConnectionMode::Live
+                            && self.client.is_some()
+                            && self
+                                .config
+                                .as_ref()
+                                .is_none_or(|current| same_account(current, &config))
+                    }
+                    AuthRequest::SignIn(_) => true,
+                };
+                if !accepted {
+                    return;
+                }
+                let was_live = self.mode == ConnectionMode::Live && self.client.is_some();
+                let account_changed = self
+                    .config
+                    .as_ref()
+                    .is_some_and(|current| !same_account(current, &config));
+                if !was_live || account_changed {
+                    self.reset_account_state();
+                }
+                self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+                let course_count = courses.len();
                 self.mode = ConnectionMode::Live;
                 self.show_auth_modal = false;
                 self.auth_error = None;
                 self.error_banner = None;
-                self.status_banner = Some(format!("Connected · {} courses", courses.len()));
+                self.status_banner = Some(format!("Connected · {course_count} courses"));
                 self.config = Some(*config);
                 self.client = Some(client.clone());
                 self.courses = courses;
                 self.selected_course = 0;
-                if let Some(first) = self.courses.first() {
-                    self.loading_lectures_for = Some(first.subject_id);
+                let first = self
+                    .courses
+                    .first()
+                    .map(|course| (course.subject_id, course.session_id));
+                if let Some((subject_id, session_id)) = first {
+                    self.loading_lectures_for = Some((subject_id, session_id));
                     self.bridge
-                        .fetch_lectures(client, first.subject_id, first.session_id);
-                }
-            }
-            BackendEvent::AuthFailed(err) => {
-                self.mode = ConnectionMode::NeedsAuth;
-                self.show_auth_modal = true;
-                self.auth_error = Some(err);
-                self.status_banner = None;
-            }
-            BackendEvent::LecturesLoaded {
-                subject_id,
-                lectures,
-                ..
-            } => {
-                if self.loading_lectures_for == Some(subject_id) {
+                        .fetch_lectures(client, subject_id, session_id, self.catalog_epoch);
+                } else {
                     self.loading_lectures_for = None;
                 }
-                self.lectures_by_subject.insert(subject_id, lectures);
             }
-            BackendEvent::LecturesFailed { subject_id, error } => {
-                if self.loading_lectures_for == Some(subject_id) {
+            BackendEvent::AuthFailed { request, error } => {
+                if let AuthRequest::SignIn(attempt_id) = request {
+                    let Some(pending) = self.pending_auth else {
+                        return;
+                    };
+                    if pending.attempt_id != attempt_id {
+                        return;
+                    }
+                    self.pending_auth = None;
+                    self.auth_in_flight = false;
+                    let had_session = self.client.is_some();
+                    self.mode = match pending.prior_mode {
+                        ConnectionMode::Demo => ConnectionMode::Demo,
+                        _ if had_session => ConnectionMode::Live,
+                        _ => ConnectionMode::NeedsAuth,
+                    };
+                    self.show_auth_modal = true;
+                    self.auth_error = Some(error);
+                    if self.mode == ConnectionMode::NeedsAuth {
+                        self.status_banner = None;
+                    }
+                    return;
+                }
+                if self.pending_auth.is_some() {
+                    return;
+                }
+                match request {
+                    AuthRequest::Boot => {
+                        if self.client.is_some()
+                            || matches!(self.mode, ConnectionMode::Live | ConnectionMode::Demo)
+                        {
+                            return;
+                        }
+                        self.mode = ConnectionMode::NeedsAuth;
+                        self.show_auth_modal = true;
+                        self.auth_error = Some(error);
+                        self.status_banner = None;
+                    }
+                    AuthRequest::Refresh => {
+                        if self.mode == ConnectionMode::Live {
+                            self.error_banner = Some(format!("Failed to refresh courses: {error}"));
+                        }
+                    }
+                    AuthRequest::SignIn(_) => {}
+                }
+            }
+            BackendEvent::LecturesLoaded {
+                catalog_epoch,
+                subject_id,
+                session_id,
+                lectures,
+            } => {
+                if catalog_epoch != self.catalog_epoch {
+                    return;
+                }
+                let scope = (subject_id, session_id);
+                if self.loading_lectures_for == Some(scope) {
+                    self.loading_lectures_for = None;
+                }
+                self.lectures_by_scope.insert(scope, lectures);
+            }
+            BackendEvent::LecturesFailed {
+                catalog_epoch,
+                subject_id,
+                session_id,
+                error,
+            } => {
+                if catalog_epoch != self.catalog_epoch {
+                    return;
+                }
+                let scope = (subject_id, session_id);
+                if self.loading_lectures_for == Some(scope) {
                     self.loading_lectures_for = None;
                 }
                 self.error_banner = Some(format!("Failed to load lectures: {error}"));
@@ -1089,7 +1294,15 @@ impl AppState {
                 self.status_banner = Some(msg);
             }
             BackendEvent::ProgressSaved(entry) => {
-                self.progress_by_ttid.insert(entry.ttid, entry);
+                // The save queue drains in submission order, but a notification can still
+                // race a newer event. Never let an older checkpoint revert the UI.
+                let newer = self
+                    .progress_by_ttid
+                    .get(&entry.ttid)
+                    .is_none_or(|current| entry.updated_at >= current.updated_at);
+                if newer {
+                    self.progress_by_ttid.insert(entry.ttid, entry);
+                }
             }
         }
     }
@@ -1152,5 +1365,198 @@ pub fn format_timecode(secs: f64) -> String {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{m:02}:{s:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use impartus_core::secrets::SecretString;
+
+    fn account_config(username: &str) -> Config {
+        Config {
+            base_url: "https://a.impartus.com/api".into(),
+            username: username.into(),
+            password: SecretString::from("secret".to_string()),
+            ..Config::default()
+        }
+    }
+
+    fn live_state(username: &str) -> AppState {
+        let mut st = AppState::demo_catalog();
+        st.mode = ConnectionMode::Live;
+        st.config = Some(account_config(username));
+        st.client = Some(ImpartusClient::from_config(&account_config(username)).unwrap());
+        st
+    }
+
+    fn progress_entry(ttid: i64, position_seconds: f64, updated_at: &str) -> StreamProgressEntry {
+        StreamProgressEntry {
+            ttid,
+            position_seconds,
+            duration_seconds: 3600.0,
+            completed: false,
+            last_view: "left".into(),
+            last_quality: "720".into(),
+            updated_at: updated_at.into(),
+        }
+    }
+
+    #[test]
+    fn lecture_cache_is_scoped_by_subject_and_session() {
+        let mut st = AppState::demo_catalog();
+        let mut other_session = st.courses[0].clone();
+        other_session.session_id = 2025;
+        other_session.subject_name = "Systems Programming (2025)".into();
+        st.courses.push(other_session);
+        let other_index = st.courses.len() - 1;
+
+        st.selected_course = 0;
+        assert_eq!(st.visible_lectures().len(), 3);
+        st.selected_course = other_index;
+        assert!(
+            st.visible_lectures().is_empty(),
+            "the 2025 session must not reuse the 2026 lecture cache"
+        );
+
+        st.apply_backend_event(BackendEvent::LecturesLoaded {
+            catalog_epoch: st.catalog_epoch,
+            subject_id: 101,
+            session_id: 2025,
+            lectures: vec![Lecture {
+                ttid: 8001,
+                seq_no: 1,
+                topic: "2025 lecture".into(),
+                subject_id: 101,
+                session_id: 2025,
+                ..Lecture::default()
+            }],
+        });
+        assert_eq!(st.visible_lectures().len(), 1);
+        st.selected_course = 0;
+        assert_eq!(st.visible_lectures().len(), 3);
+    }
+
+    #[test]
+    fn account_switch_clears_catalog_and_rejects_old_lecture_responses() {
+        let mut st = live_state("alice");
+        let old_epoch = st.catalog_epoch;
+        let stale_lectures = st.lectures_by_scope.get(&(101, 2026)).cloned().unwrap();
+        st.pending_auth = Some(PendingAuth {
+            attempt_id: 5,
+            prior_mode: ConnectionMode::Live,
+        });
+        st.auth_in_flight = true;
+
+        st.apply_backend_event(BackendEvent::Authenticated {
+            request: AuthRequest::SignIn(5),
+            config: Box::new(account_config("bob")),
+            client: ImpartusClient::from_config(&account_config("bob")).unwrap(),
+            courses: Vec::new(),
+        });
+
+        assert_eq!(st.mode, ConnectionMode::Live);
+        assert!(!st.auth_in_flight);
+        assert!(st.pending_auth.is_none());
+        assert!(st.courses.is_empty(), "old account courses must be dropped");
+        assert!(
+            st.lectures_by_scope.is_empty(),
+            "old account lectures must be dropped"
+        );
+
+        st.apply_backend_event(BackendEvent::LecturesLoaded {
+            catalog_epoch: old_epoch,
+            subject_id: 101,
+            session_id: 2026,
+            lectures: stale_lectures,
+        });
+        assert!(
+            !st.lectures_by_scope.contains_key(&(101, 2026)),
+            "a response from the previous account generation must not refill the cache"
+        );
+
+        st.apply_backend_event(BackendEvent::LecturesLoaded {
+            catalog_epoch: st.catalog_epoch,
+            subject_id: 101,
+            session_id: 2026,
+            lectures: vec![Lecture {
+                ttid: 9003,
+                topic: "fresh lecture".into(),
+                ..Lecture::default()
+            }],
+        });
+        assert_eq!(
+            st.lectures_by_scope.get(&(101, 2026)).map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn failed_sign_in_keeps_live_session_and_ignores_stale_attempt() {
+        let mut st = live_state("alice");
+        let course_count = st.courses.len();
+        st.pending_auth = Some(PendingAuth {
+            attempt_id: 9,
+            prior_mode: ConnectionMode::Live,
+        });
+        st.auth_in_flight = true;
+
+        st.apply_backend_event(BackendEvent::AuthFailed {
+            request: AuthRequest::SignIn(8),
+            error: "old failure".into(),
+        });
+        assert_eq!(st.mode, ConnectionMode::Live);
+        assert!(st.pending_auth.is_some());
+        assert!(st.auth_error.is_none());
+
+        st.apply_backend_event(BackendEvent::AuthFailed {
+            request: AuthRequest::SignIn(9),
+            error: "wrong password".into(),
+        });
+        assert_eq!(st.mode, ConnectionMode::Live);
+        assert!(st.client.is_some());
+        assert_eq!(st.courses.len(), course_count);
+        assert!(!st.auth_in_flight);
+        assert!(st.pending_auth.is_none());
+        assert!(st.show_auth_modal);
+        assert_eq!(st.auth_error.as_deref(), Some("wrong password"));
+    }
+
+    #[test]
+    fn lecture_selection_invalidates_pending_remote_stream() {
+        let mut st = AppState::demo_catalog();
+        let lecture = st.visible_lectures()[0].clone();
+        st.loading_stream_topic = Some("Lec 003: loading".into());
+        let before = st.stream_request_seq;
+
+        st.start_lecture(lecture);
+
+        assert_eq!(
+            st.stream_request_seq,
+            before + 1,
+            "every new lecture choice must invalidate a pending StreamReady"
+        );
+        assert!(st.loading_stream_topic.is_none());
+    }
+
+    #[test]
+    fn older_progress_notification_cannot_revert_ui_position() {
+        let mut st = AppState::demo_catalog();
+        st.progress_by_ttid
+            .insert(9003, progress_entry(9003, 120.0, "2026-12-10T10:00:02Z"));
+
+        st.apply_backend_event(BackendEvent::ProgressSaved(progress_entry(
+            9003,
+            4.0,
+            "2026-12-10T10:00:01Z",
+        )));
+        assert_eq!(st.progress_by_ttid[&9003].position_seconds, 120.0);
+
+        st.apply_backend_event(BackendEvent::ProgressSaved(progress_entry(
+            9003,
+            180.0,
+            "2026-12-10T10:00:03Z",
+        )));
+        assert_eq!(st.progress_by_ttid[&9003].position_seconds, 180.0);
     }
 }

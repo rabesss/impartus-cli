@@ -96,7 +96,10 @@ pub fn strip_bearer_from_url(url: &Url, token: &SecretString) -> Url {
 
 pub fn normalize_bearer_token(raw: &str) -> &str {
     let trimmed = raw.trim();
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+    if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+    {
         trimmed[7..].trim()
     } else {
         trimmed
@@ -137,6 +140,32 @@ mod tests {
         assert!(!out.contains("pass"));
         assert!(out.contains("token=REDACTED"));
         assert!(out.contains("ttid=42"));
+    }
+
+    #[test]
+    fn normalizes_bearer_tokens_with_unicode_boundaries() {
+        // Byte 7 falls inside a code point for both inputs; prefix detection
+        // must not slice at a non-UTF-8 boundary.
+        assert_eq!(normalize_bearer_token("日本語"), "日本語");
+        assert_eq!(normalize_bearer_token("ÉÉÉÉÉÉÉx"), "ÉÉÉÉÉÉÉx");
+        assert_eq!(normalize_bearer_token("Bearer tok_abc"), "tok_abc");
+        assert_eq!(normalize_bearer_token("  bearer   tok_abc  "), "tok_abc");
+        assert_eq!(normalize_bearer_token("Bearer "), "Bearer");
+
+        let unicode = SecretString::from(" 日本語 ".to_string());
+        let url =
+            Url::parse("https://cdn.example.com/seg.ts?token=%E6%97%A5%E6%9C%AC%E8%AA%9E&v=1")
+                .unwrap();
+        let stripped = strip_bearer_from_url(&url, &unicode);
+        assert!(!stripped.as_str().contains("token="));
+        assert!(stripped.as_str().contains("v=1"));
+        assert_eq!(
+            redact_token(
+                "error Bearer tok_abc",
+                &SecretString::from("bearer tok_abc".to_string())
+            ),
+            "error Bearer REDACTED"
+        );
     }
 
     #[test]

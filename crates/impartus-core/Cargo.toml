@@ -13,6 +13,7 @@ base64 = "0.22"
 bytes = "1"
 cbc = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+fs4 = "0.13.1"
 futures = "0.3"
 http = "1"
 http-body-util = "0.1"

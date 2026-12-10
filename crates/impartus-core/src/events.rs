@@ -212,7 +212,10 @@ pub fn scrub_text(input: &str) -> String {
             }
             continue;
         }
-        if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("bearer ") {
+        if rest
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        {
             out.push_str("Bearer REDACTED");
             let after_prefix = &rest[7..];
             let token_len = after_prefix
@@ -397,6 +400,18 @@ mod tests {
                 .unwrap()
                 .contains("token=REDACTED")
         );
+    }
+
+    #[test]
+    fn scrub_text_handles_multibyte_prefixes_without_panicking() {
+        // Byte 7 falls inside a UTF-8 code point for these prefixes; the
+        // bearer-prefix probe must not slice at a non-boundary.
+        for input in ["日本語", "ééééabc", "ééé Bearer tok_secret"] {
+            let out = scrub_text(input);
+            assert!(!out.contains("tok_secret"));
+        }
+        assert_eq!(scrub_text("日本語"), "日本語");
+        assert_eq!(scrub_text("ééééabc"), "ééééabc");
     }
 
     #[test]

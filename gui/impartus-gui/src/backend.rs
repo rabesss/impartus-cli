@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, mpsc};
 use tokio::runtime::Runtime;
+use tokio::sync::mpsc as tokio_mpsc;
 
 pub struct ReadyStream {
     pub request_id: u64,
@@ -42,6 +43,17 @@ pub struct ReadyStream {
     pub handle: PlaybackStream,
 }
 
+/// Origin of an authentication result so the UI can drop stale responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthRequest {
+    /// Automatic startup attempt using saved credentials or a cached token.
+    Boot,
+    /// Explicit sign-in submitted by the user, correlated by attempt id.
+    SignIn(u64),
+    /// Course-catalog refresh for the already-live session.
+    Refresh,
+}
+
 pub enum BackendEvent {
     BootReady {
         config_path: PathBuf,
@@ -52,17 +64,25 @@ pub enum BackendEvent {
         library_manifests: Vec<Manifest>,
     },
     Authenticated {
+        request: AuthRequest,
         config: Box<Config>,
         client: ImpartusClient,
         courses: Vec<Course>,
     },
-    AuthFailed(String),
+    AuthFailed {
+        request: AuthRequest,
+        error: String,
+    },
     LecturesLoaded {
+        catalog_epoch: u64,
         subject_id: i64,
+        session_id: i64,
         lectures: Vec<Lecture>,
     },
     LecturesFailed {
+        catalog_epoch: u64,
         subject_id: i64,
+        session_id: i64,
         error: String,
     },
     StreamReady(Box<ReadyStream>),
@@ -91,12 +111,32 @@ pub enum BackendEvent {
     ProgressSaved(StreamProgressEntry),
 }
 
+/// One checkpoint request queued by the UI; the queue is drained serially so writes
+/// and `ProgressSaved` notifications preserve submission order.
+struct ProgressSaveRequest {
+    ttid: i64,
+    position_seconds: f64,
+    duration_seconds: f64,
+    completed: bool,
+    view: View,
+    quality: Quality,
+}
+
+fn emit_shared(tx: &mpsc::Sender<BackendEvent>, waker: &Mutex<Option<Waker>>, ev: BackendEvent) {
+    let _ = tx.send(ev);
+    let waker = waker.lock().ok().and_then(|g| g.clone());
+    if let Some(w) = waker {
+        w();
+    }
+}
+
 /// Cloneable handle owned by the Rune UI state for spawning async backend work.
 #[derive(Clone)]
 pub struct BackendBridge {
     rt: Arc<Runtime>,
     tx: mpsc::Sender<BackendEvent>,
     waker: Arc<Mutex<Option<Waker>>>,
+    progress_tx: tokio_mpsc::UnboundedSender<ProgressSaveRequest>,
     config_override: Option<PathBuf>,
 }
 
@@ -108,12 +148,48 @@ impl BackendBridge {
             .thread_name("impartus-gui-io")
             .build()
             .expect("build tokio runtime");
+        let rt = Arc::new(rt);
         let (tx, rx) = mpsc::channel();
+        let waker = Arc::new(Mutex::new(None));
+        let (progress_tx, mut progress_rx) = tokio_mpsc::unbounded_channel::<ProgressSaveRequest>();
+
+        let consumer_tx = tx.clone();
+        let consumer_waker = Arc::clone(&waker);
+        rt.spawn(async move {
+            while let Some(req) = progress_rx.recv().await {
+                let res = tokio::task::spawn_blocking(move || {
+                    let path = default_stream_progress_path();
+                    let mut store = StreamProgressStore::load(path)?;
+                    let entry = store.upsert(
+                        req.ttid,
+                        req.position_seconds,
+                        req.duration_seconds,
+                        req.completed,
+                        req.view,
+                        req.quality,
+                    )?;
+                    if let Ok(mut lib) = Library::open(&default_library_path()) {
+                        let _ = StreamProgressStore::sync_to_library(&mut lib, &entry);
+                    }
+                    Ok::<StreamProgressEntry, impartus_core::Error>(entry)
+                })
+                .await;
+                if let Ok(Ok(entry)) = res {
+                    emit_shared(
+                        &consumer_tx,
+                        &consumer_waker,
+                        BackendEvent::ProgressSaved(entry),
+                    );
+                }
+            }
+        });
+
         (
             Self {
-                rt: Arc::new(rt),
+                rt,
                 tx,
-                waker: Arc::new(Mutex::new(None)),
+                waker,
+                progress_tx,
                 config_override,
             },
             rx,
@@ -127,11 +203,7 @@ impl BackendBridge {
     }
 
     fn emit(&self, ev: BackendEvent) {
-        let _ = self.tx.send(ev);
-        let waker = self.waker.lock().ok().and_then(|g| g.clone());
-        if let Some(w) = waker {
-            w();
-        }
+        emit_shared(&self.tx, &self.waker, ev);
     }
 
     /// Loads local config, saved stream progress, local SQLite library manifests,
@@ -177,9 +249,11 @@ impl BackendBridge {
     }
 
     /// Authenticates with user-provided credentials, optionally saves atomic `0600` config,
-    /// and fetches enrolled courses.
+    /// and fetches enrolled courses. An explicit sign-in always exchanges the entered
+    /// credentials instead of accepting a cached token for a previous account.
     pub fn sign_in(
         &self,
+        attempt_id: u64,
         base_url: String,
         username: String,
         password: String,
@@ -187,6 +261,7 @@ impl BackendBridge {
     ) {
         let this = self.clone();
         self.rt.spawn(async move {
+            let request = AuthRequest::SignIn(attempt_id);
             let cfg_path = this
                 .config_override
                 .clone()
@@ -200,18 +275,30 @@ impl BackendBridge {
             cfg.password = SecretString::from(password);
             cfg.apply_defaults();
             if let Err(e) = cfg.validate() {
-                this.emit(BackendEvent::AuthFailed(scrub_text(&e.to_string())));
+                this.emit(BackendEvent::AuthFailed {
+                    request,
+                    error: scrub_text(&e.to_string()),
+                });
                 return;
             }
             let client = match ImpartusClient::from_config(&cfg) {
                 Ok(c) => c,
                 Err(e) => {
-                    this.emit(BackendEvent::AuthFailed(scrub_text(&e.to_string())));
+                    this.emit(BackendEvent::AuthFailed {
+                        request,
+                        error: scrub_text(&e.to_string()),
+                    });
                     return;
                 }
             };
-            if let Err(e) = client.login(&cfg).await {
-                this.emit(BackendEvent::AuthFailed(scrub_text(&e.to_string())));
+            if let Err(e) = client
+                .login_with_credentials(&cfg.username, &cfg.password, Some(&cfg.token_cache_path))
+                .await
+            {
+                this.emit(BackendEvent::AuthFailed {
+                    request,
+                    error: scrub_text(&e.to_string()),
+                });
                 return;
             }
             if remember_config {
@@ -219,20 +306,28 @@ impl BackendBridge {
             }
             match client.get_courses().await {
                 Ok(courses) => this.emit(BackendEvent::Authenticated {
+                    request,
                     config: Box::new(cfg),
                     client,
                     courses,
                 }),
-                Err(e) => this.emit(BackendEvent::AuthFailed(scrub_text(&e.to_string()))),
+                Err(e) => this.emit(BackendEvent::AuthFailed {
+                    request,
+                    error: scrub_text(&e.to_string()),
+                }),
             }
         });
     }
 
     async fn authenticate_and_fetch_courses(&self, cfg: Config) {
+        let request = AuthRequest::Boot;
         let client = match ImpartusClient::from_config(&cfg) {
             Ok(c) => c,
             Err(e) => {
-                self.emit(BackendEvent::AuthFailed(scrub_text(&e.to_string())));
+                self.emit(BackendEvent::AuthFailed {
+                    request,
+                    error: scrub_text(&e.to_string()),
+                });
                 return;
             }
         };
@@ -241,16 +336,23 @@ impl BackendBridge {
             _ => client.login(&cfg).await,
         };
         if let Err(e) = authed {
-            self.emit(BackendEvent::AuthFailed(scrub_text(&e.to_string())));
+            self.emit(BackendEvent::AuthFailed {
+                request,
+                error: scrub_text(&e.to_string()),
+            });
             return;
         }
         match client.get_courses().await {
             Ok(courses) => self.emit(BackendEvent::Authenticated {
+                request,
                 config: Box::new(cfg),
                 client,
                 courses,
             }),
-            Err(e) => self.emit(BackendEvent::AuthFailed(scrub_text(&e.to_string()))),
+            Err(e) => self.emit(BackendEvent::AuthFailed {
+                request,
+                error: scrub_text(&e.to_string()),
+            }),
         }
     }
 
@@ -259,16 +361,26 @@ impl BackendBridge {
         self.rt.spawn(async move {
             match client.get_courses().await {
                 Ok(courses) => this.emit(BackendEvent::Authenticated {
+                    request: AuthRequest::Refresh,
                     config: Box::new(cfg),
                     client,
                     courses,
                 }),
-                Err(e) => this.emit(BackendEvent::AuthFailed(scrub_text(&e.to_string()))),
+                Err(e) => this.emit(BackendEvent::AuthFailed {
+                    request: AuthRequest::Refresh,
+                    error: scrub_text(&e.to_string()),
+                }),
             }
         });
     }
 
-    pub fn fetch_lectures(&self, client: ImpartusClient, subject_id: i64, session_id: i64) {
+    pub fn fetch_lectures(
+        &self,
+        client: ImpartusClient,
+        subject_id: i64,
+        session_id: i64,
+        catalog_epoch: u64,
+    ) {
         let this = self.clone();
         self.rt.spawn(async move {
             match client.get_lectures(subject_id, session_id).await {
@@ -282,12 +394,16 @@ impl BackendBridge {
                         }
                     }
                     this.emit(BackendEvent::LecturesLoaded {
+                        catalog_epoch,
                         subject_id,
+                        session_id,
                         lectures,
                     });
                 }
                 Err(e) => this.emit(BackendEvent::LecturesFailed {
+                    catalog_epoch,
                     subject_id,
+                    session_id,
                     error: scrub_text(&e.to_string()),
                 }),
             }
@@ -359,7 +475,9 @@ impl BackendBridge {
         });
     }
 
-    /// Saves a stream-only checkpoint atomically and syncs to SQLite `playback` if downloaded.
+    /// Queues a stream-only checkpoint. A single consumer drains the queue serially, so
+    /// the file writes and `ProgressSaved` notifications keep submission order even when
+    /// several periodic saves are pending.
     pub fn save_progress(
         &self,
         ttid: i64,
@@ -369,28 +487,13 @@ impl BackendBridge {
         view: View,
         quality: Quality,
     ) {
-        let this = self.clone();
-        self.rt.spawn(async move {
-            let path = default_stream_progress_path();
-            let res = tokio::task::spawn_blocking(move || {
-                let mut store = StreamProgressStore::load(path)?;
-                let entry = store.upsert(
-                    ttid,
-                    position_seconds,
-                    duration_seconds,
-                    completed,
-                    view,
-                    quality,
-                )?;
-                if let Ok(mut lib) = Library::open(&default_library_path()) {
-                    let _ = StreamProgressStore::sync_to_library(&mut lib, &entry);
-                }
-                Ok::<StreamProgressEntry, impartus_core::Error>(entry)
-            })
-            .await;
-            if let Ok(Ok(entry)) = res {
-                this.emit(BackendEvent::ProgressSaved(entry));
-            }
+        let _ = self.progress_tx.send(ProgressSaveRequest {
+            ttid,
+            position_seconds,
+            duration_seconds,
+            completed,
+            view,
+            quality,
         });
     }
 
@@ -528,4 +631,127 @@ pub fn index_manifests_by_ttid(manifests: &[Manifest]) -> HashMap<i64, Vec<Manif
         by_ttid.entry(m.lecture.ttid).or_default().push(m.clone());
     }
     by_ttid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use http::{Request, Response, StatusCode};
+    use http_body_util::Full;
+    use hyper::body::Incoming;
+    use hyper::server::conn::http1;
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+    use std::convert::Infallible;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    fn response(status: StatusCode, body: &'static [u8]) -> Response<Full<Bytes>> {
+        let mut resp = Response::new(Full::new(Bytes::from_static(body)));
+        *resp.status_mut() = status;
+        resp
+    }
+
+    #[test]
+    fn explicit_sign_in_rejects_a_previous_cached_account() {
+        let io = tokio::runtime::Runtime::new().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (base_url, server) = io.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let seen_server = Arc::clone(&seen);
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let seen_conn = Arc::clone(&seen_server);
+                    tokio::spawn(async move {
+                        let io = TokioIo::new(stream);
+                        let svc = service_fn(move |req: Request<Incoming>| {
+                            let seen = Arc::clone(&seen_conn);
+                            async move {
+                                let method = req.method().clone();
+                                let path = req.uri().path().to_string();
+                                let auth = req
+                                    .headers()
+                                    .get(http::header::AUTHORIZATION)
+                                    .and_then(|value| value.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_string();
+                                seen.lock().unwrap().push(format!("{method} {path}"));
+                                let resp = match (method.as_str(), path.as_str()) {
+                                    // The saved token is still valid, so the cached-login
+                                    // path would silently keep the previous account.
+                                    ("GET", "/api/user/profile")
+                                        if auth == "Bearer cached-alice" =>
+                                    {
+                                        response(StatusCode::OK, b"{}")
+                                    }
+                                    ("POST", "/api/auth/signin") => response(
+                                        StatusCode::OK,
+                                        br#"{"token":"fresh-bob"}"#,
+                                    ),
+                                    ("GET", "/api/subjects")
+                                        if auth == "Bearer fresh-bob" =>
+                                    {
+                                        response(
+                                            StatusCode::OK,
+                                            br#"[{"subjectName":"Bob Subject","subjectId":2,"sessionId":2027}]"#,
+                                        )
+                                    }
+                                    ("GET", "/api/subjects") => response(
+                                        StatusCode::OK,
+                                        br#"[{"subjectName":"Alice Subject","subjectId":1,"sessionId":2026}]"#,
+                                    ),
+                                    _ => response(StatusCode::UNAUTHORIZED, b""),
+                                };
+                                Ok::<_, Infallible>(resp)
+                            }
+                        });
+                        let _ = http1::Builder::new().serve_connection(io, svc).await;
+                    });
+                }
+            });
+            (format!("http://{addr}/api"), server)
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let token_path = dir.path().join(".token");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                r#"{{"username":"alice","password":"alicepw","baseUrl":"{base_url}","token":"cached-alice","tokenCachePath":"{}"}}"#,
+                token_path.display()
+            ),
+        )
+        .unwrap();
+
+        let (bridge, rx) = BackendBridge::new(Some(cfg_path));
+        bridge.sign_in(1, base_url, "bob".into(), "bobpw".into(), false);
+
+        let ev = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("explicit sign-in should emit a terminal event");
+        match ev {
+            BackendEvent::Authenticated {
+                request: AuthRequest::SignIn(1),
+                courses,
+                ..
+            } => {
+                assert_eq!(courses.len(), 1);
+                assert_eq!(courses[0].subject_name, "Bob Subject");
+            }
+            _ => panic!("explicit sign-in did not authenticate the entered account"),
+        }
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter().any(|entry| entry == "POST /api/auth/signin"),
+            "explicit sign-in must exchange the entered credentials; saw {seen:?}"
+        );
+        server.abort();
+    }
 }
