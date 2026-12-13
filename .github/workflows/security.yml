@@ -56,25 +56,46 @@ jobs:
 
       - name: Run gosec security scanner
         run: |
-          # Run gosec and capture exit code
+          # A missing, malformed or incomplete report cannot be a clean scan.
+          # Remove stale files before gosec so an earlier run cannot mask a failure.
+          set -euo pipefail
+          rm -f gosec-results.json gosec-results.sarif
           set +e
           gosec -fmt json -out=gosec-results.json -stdout ./... 2>&1
           GOSEC_EXIT=$?
           set -e
 
           echo "gosec exit code: $GOSEC_EXIT"
+          if ! jq -es '
+            length == 1 and (.[0] |
+            type == "object" and
+            (.Issues | type == "array") and
+            (.["Golang errors"] | type == "object") and
+            (.["Golang errors"] | all(.[]; type == "array")) and
+            (.Issues | all(.[]; type == "object" and
+              (.severity | . == "LOW" or . == "MEDIUM" or . == "HIGH" or . == "CRITICAL"))))
+          ' gosec-results.json > /dev/null; then
+            echo "::error::gosec report missing, malformed, or has an unexpected schema"
+            exit 1
+          fi
 
-          # Count high-severity issues
-          if [ -f gosec-results.json ]; then
-            ISSUES=$(grep -c '"severity"' gosec-results.json 2>/dev/null || echo "0")
-            echo "Security issues found: $ISSUES"
-
-            # Fail on high-severity findings
-            HIGH_SEV=$(jq -r '.Issues[] | select(.severity == "HIGH" or .severity == "CRITICAL") | .severity' gosec-results.json 2>/dev/null | wc -l)
-            if [ "$HIGH_SEV" -gt 0 ]; then
-              echo "::error::Found $HIGH_SEV high-severity security issues"
-              exit 1
-            fi
+          ISSUES=$(jq '.Issues | length' gosec-results.json)
+          ANALYSIS_ERRORS=$(jq '.["Golang errors"] | length' gosec-results.json)
+          HIGH_SEV=$(jq '[.Issues[] | select(.severity == "HIGH" or .severity == "CRITICAL")] | length' gosec-results.json)
+          echo "Security issues found: $ISSUES"
+          if [ "$ANALYSIS_ERRORS" -gt 0 ]; then
+            echo "::error::gosec reported analysis errors; the scan is incomplete"
+            exit 1
+          fi
+          if [ "$HIGH_SEV" -gt 0 ]; then
+            echo "::error::Found $HIGH_SEV high-severity security issues"
+            exit 1
+          fi
+          # gosec returns 1 for findings, including LOW and MEDIUM findings.
+          # Any other nonzero exit, or 1 without findings, is a scanner failure.
+          if [ "$GOSEC_EXIT" -gt 1 ] || { [ "$GOSEC_EXIT" -ne 0 ] && [ "$ISSUES" -eq 0 ]; }; then
+            echo "::error::gosec failed without a complete findings report"
+            exit 1
           fi
 
           # Upload SARIF for GitHub Security tab (always run regardless of exit code)
