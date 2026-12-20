@@ -8,7 +8,7 @@ from _repo import checkout_steps, load_yaml_text, read, workflow, workflow_paths
 SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 PULLFROG = re.compile(r"^pullfrog/pullfrog(/[^@]*)?@", re.IGNORECASE)
 # Vendor review bots that are meant to follow their default branch.
-FLOATING_ALLOWED = {"factory-ai/droid-action@main"}
+FLOATING_ALLOWED: set[str] = set()
 
 
 def collect_uses(node, found):
@@ -82,6 +82,7 @@ class CheckoutCredentialsTest(unittest.TestCase):
         jobs = list(workflow("ci.yml")["jobs"].items()) + list(workflow("security.yml")["jobs"].items())
         jobs.append(("build-release", workflow("release.yml")["jobs"]["build-release"]))
         jobs += list(workflow("packages.yml")["jobs"].items())
+        jobs += list(workflow("labels.yml")["jobs"].items())
         for job_id, job in jobs:
             for step in checkout_steps(job):
                 with self.subTest(job=job_id):
@@ -98,3 +99,40 @@ class CheckoutCredentialsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkflowInventoryTest(unittest.TestCase):
+    # Adding or restoring a workflow is a deliberate change: update this set
+    # in the same PR so stale automation cannot drift back in.
+    EXPECTED = {
+        "ci.yml",
+        "droid-review.yml",
+        "droid.yml",
+        "labels.yml",
+        "lint-pr.yml",
+        "packages.yml",
+        "pullfrog.yml",
+        "release.yml",
+        "security.yml",
+        "sync-dependabot-factory-key.yml",
+    }
+
+    def test_only_known_workflows_exist(self):
+        self.assertEqual({path.name for path in workflow_paths()}, self.EXPECTED)
+
+    def test_release_runs_only_where_its_jobs_can_run(self):
+        # Every release job is gated on main or a manual dispatch, so a PR
+        # trigger would only add an all-skipped run.
+        self.assertEqual(set(workflow("release.yml")["on"]), {"push", "workflow_dispatch"})
+
+    def test_pr_title_scopes_name_the_rust_workspace(self):
+        scopes = workflow("lint-pr.yml")["jobs"]["semantic-pr"]["steps"][0]["with"]["scopes"].split()
+        for scope in ("cli", "core", "gui"):
+            self.assertIn(scope, scopes)
+        self.assertNotIn("api", scopes)
+
+    def test_no_workflow_uses_pull_request_target(self):
+        # The repository's Actions policy refuses pull_request_target, so such
+        # a workflow fails at startup on every PR instead of running.
+        for path in workflow_paths():
+            self.assertNotIn("pull_request_target", workflow(path.name)["on"], path.name)

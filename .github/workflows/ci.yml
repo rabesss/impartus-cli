@@ -145,7 +145,7 @@ jobs:
       - name: Verify non-root writable runtime
         run: |
           docker run --rm --entrypoint sh impartus:permission-test -c \
-            'test "$(id -u)" -ne 0 && touch /work/.jobs.json.tmp && mkdir -p /work/temp /work/downloads && test -w /work -a -w /work/temp -a -w /work/downloads'
+            'test "$(id -u)" -ne 0 && test -w /work -a -w /work/temp -a -w /work/downloads'
 
       - name: Verify CLI entrypoint
         run: docker run --rm impartus:permission-test --help

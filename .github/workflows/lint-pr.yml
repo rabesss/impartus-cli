@@ -1,7 +1,7 @@
 name: Lint PR
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
@@ -33,14 +33,17 @@ jobs:
             revert
           scopes: |
             cli
-            api
+            core
+            gui
             downloader
+            stream
+            library
             config
             server
+            release
             ci
             deps
             security
-            lint
             test
             docs
           requireScope: false
