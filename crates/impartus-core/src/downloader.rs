@@ -28,6 +28,9 @@ use crate::lockfile::LockFile;
 use crate::models::{Lecture, ParsedPlaylist};
 use crate::selection::{AudioFormat, Quality, View};
 
+mod workspace_io;
+use workspace_io::WorkspaceDir;
+
 /// Fingerprint schema for resumable chunk workspaces. Bump when the
 /// provenance fields or chunk naming change.
 const RESUME_FORMAT_VERSION: u32 = 1;
@@ -594,7 +597,7 @@ async fn ffmpeg_publish_atomic_args(
     let partial = PartialOutputGuard::new(&part_path);
 
     let bin = ffmpeg_bin.unwrap_or_else(|| Path::new("ffmpeg"));
-    let output = Command::new(bin)
+    let output = private_child(bin)
         .args(base_args)
         .arg("-f")
         .arg(muxer)
@@ -626,6 +629,14 @@ struct ResumeMeta {
     key_hash: String,
 }
 
+fn private_child(bin: &Path) -> Command {
+    let mut child = Command::new(bin);
+    child
+        .env_remove("IMPARTUS_USERNAME")
+        .env_remove("IMPARTUS_PASSWORD");
+    child
+}
+
 struct ResumeState {
     dir: PathBuf,
     ident: std_fs::Metadata,
@@ -635,7 +646,8 @@ struct ResumeState {
 impl ResumeState {
     fn save(&self) -> Result<()> {
         let data = serde_json::to_vec(&self.meta)?;
-        write_file_atomic(&self.dir.join(RESUME_META_NAME), &data, true)
+        WorkspaceDir::open(&self.dir, &self.ident)?.write_meta(&data)?;
+        Ok(())
     }
 
     /// Discards chunks decrypted with a different key (or clear/encrypted
@@ -677,6 +689,7 @@ struct LectureWorkspace {
     lecture_id: i64,
     lock: Option<LockFile>,
     resume: Option<ResumeState>,
+    _one_off: Option<workspace_io::OneOff>,
 }
 
 impl LectureWorkspace {
@@ -691,29 +704,21 @@ impl LectureWorkspace {
         }
     }
 
-    /// Releases the ownership lock and keeps or removes the workspace:
-    /// failures keep resumable chunks, success and one-off workspaces are
-    /// removed.
     fn close(self, succeeded: bool) {
-        let LectureWorkspace {
+        if let (true, Some(lock), Some(resume)) = (succeeded, self.lock, self.resume) {
+            discard_workspace(&self.dir, &resume.ident, self.lecture_id, lock);
+        }
+    }
+
+    fn one_off(dir: PathBuf, lecture_id: i64) -> Result<Self> {
+        let cleanup = workspace_io::OneOff::create(&dir)?;
+        Ok(Self {
             dir,
             lecture_id,
-            lock,
-            resume,
-        } = self;
-        match (lock, resume) {
-            (Some(lock), Some(resume)) => {
-                if succeeded {
-                    discard_workspace(&dir, &resume.ident, lecture_id, lock);
-                } else {
-                    drop(lock);
-                }
-            }
-            (Some(lock), None) => drop(lock),
-            (None, _) => {
-                let _ = std_fs::remove_dir_all(&dir);
-            }
-        }
+            lock: None,
+            resume: None,
+            _one_off: Some(cleanup),
+        })
     }
 }
 
@@ -792,13 +797,7 @@ fn open_lecture_workspace(
         playlist.id,
         uuid::Uuid::new_v4().simple()
     ));
-    create_private_dir(&dir)?;
-    Ok(LectureWorkspace {
-        dir,
-        lecture_id: playlist.id,
-        lock: None,
-        resume: None,
-    })
+    LectureWorkspace::one_off(dir, playlist.id)
 }
 
 fn try_resume_workspace(
@@ -814,7 +813,7 @@ fn try_resume_workspace(
     if !lock.holds_path(&lock_path) || !revalidate_workspace(dir, &ident) {
         return None;
     }
-    let meta = match read_resume_meta(dir) {
+    let meta = match read_resume_meta(dir, &ident) {
         Some((meta, _))
             if meta.version == RESUME_FORMAT_VERSION && meta.fingerprint == fingerprint =>
         {
@@ -841,6 +840,7 @@ fn try_resume_workspace(
         lecture_id,
         lock: Some(lock),
         resume: Some(state),
+        _one_off: None,
     })
 }
 
@@ -873,19 +873,6 @@ fn ensure_private_workspace_dir(dir: &Path) -> Option<std_fs::Metadata> {
         return None;
     }
     Some(info)
-}
-
-fn create_private_dir(dir: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std_fs::DirBuilder::new().mode(0o700).create(dir)?;
-    }
-    #[cfg(not(unix))]
-    {
-        std_fs::create_dir_all(dir)?;
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -922,110 +909,16 @@ fn revalidate_workspace(dir: &Path, ident: &std_fs::Metadata) -> bool {
         && validate_private_workspace(&now)
 }
 
-fn read_resume_meta(dir: &Path) -> Option<(ResumeMeta, std_fs::Metadata)> {
-    let path = dir.join(RESUME_META_NAME);
-    let info = std_fs::symlink_metadata(&path).ok()?;
-    if info.file_type().is_symlink() || !info.is_file() || info.len() > MAX_RESUME_META_BYTES as u64
-    {
-        return None;
-    }
-    let data = std_fs::read(&path).ok()?;
-    if data.len() > MAX_RESUME_META_BYTES {
-        return None;
-    }
+fn read_resume_meta(
+    dir: &Path,
+    ident: &std_fs::Metadata,
+) -> Option<(ResumeMeta, std_fs::Metadata)> {
+    let (data, info) = WorkspaceDir::open(dir, ident).ok()?.read_meta().ok()?;
     Some((serde_json::from_slice(&data).ok()?, info))
 }
 
-fn write_file_atomic(path: &Path, data: &[u8], durable: bool) -> Result<()> {
-    let mut part = path.as_os_str().to_os_string();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let _ = std_fs::remove_file(&part);
-
-    let mut options = std_fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&part)?;
-    let write_result = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        file.write_all(data)?;
-        if durable {
-            file.sync_all()?;
-        }
-        file.flush()
-    })();
-    drop(file);
-    if let Err(err) = write_result {
-        let _ = std_fs::remove_file(&part);
-        return Err(err.into());
-    }
-    if let Err(err) = std_fs::rename(&part, path) {
-        let _ = std_fs::remove_file(&part);
-        return Err(err.into());
-    }
-    if let Some(parent) = path.parent() {
-        let _ = sync_workspace_dir(parent);
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn sync_workspace_dir(dir: &Path) -> std::io::Result<()> {
-    std_fs::File::open(dir)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_workspace_dir(_dir: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-/// Removes every workspace entry except the lock and, when `keep_meta` is
-/// set, the resume metadata.
-fn clear_workspace(dir: &Path, keep_meta: bool) -> std::io::Result<()> {
-    let entries = std_fs::read_dir(dir)?;
-    let mut errors = Vec::new();
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(err) => {
-                errors.push(err);
-                continue;
-            }
-        };
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name == RESUME_LOCK_NAME || (keep_meta && name == RESUME_META_NAME) {
-            continue;
-        }
-        let path = entry.path();
-        let result = match entry.file_type() {
-            Ok(file_type) if file_type.is_dir() => std_fs::remove_dir_all(&path),
-            Ok(_) => std_fs::remove_file(&path),
-            Err(err) => Err(err),
-        };
-        if let Err(err) = result {
-            errors.push(err);
-        }
-    }
-    match errors.into_iter().next() {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
-}
-
 fn clear_workspace_durably(dir: &Path, ident: &std_fs::Metadata, keep_meta: bool) -> Result<()> {
-    if !revalidate_workspace(dir, ident) {
-        return Err(Error::InvalidConfig(format!(
-            "workspace was replaced: {}",
-            dir.display()
-        )));
-    }
-    clear_workspace(dir, keep_meta)?;
-    sync_workspace_dir(dir)?;
+    WorkspaceDir::open(dir, ident)?.clear(true, keep_meta)?;
     Ok(())
 }
 
@@ -1057,12 +950,13 @@ fn is_lower_hex_digit(byte: u8) -> bool {
 
 fn workspace_is_removable(
     dir: &Path,
+    ident: &std_fs::Metadata,
     owner: i64,
     lecture_id: i64,
     fingerprint: &str,
     now: SystemTime,
 ) -> bool {
-    let Some((meta, info)) = read_resume_meta(dir) else {
+    let Some((meta, info)) = read_resume_meta(dir, ident) else {
         return false;
     };
     let stale = info
@@ -1105,13 +999,15 @@ fn sweep_resume_workspaces(base: &Path, lecture_id: i64, fingerprint: &str, curr
             continue;
         }
         if is_trash_name(name) {
-            let _ = std_fs::remove_dir_all(&path);
+            if let Ok(workspace) = WorkspaceDir::open(&path, &info) {
+                let _ = workspace.remove();
+            }
             continue;
         }
         let Some((owner, _)) = parse_resume_name(name) else {
             continue;
         };
-        if !workspace_is_removable(&path, owner, lecture_id, fingerprint, now) {
+        if !workspace_is_removable(&path, &info, owner, lecture_id, fingerprint, now) {
             continue;
         }
         let lock_path = path.join(RESUME_LOCK_NAME);
@@ -1122,7 +1018,7 @@ fn sweep_resume_workspaces(base: &Path, lecture_id: i64, fingerprint: &str, curr
         // workspace away, replaced it, or refreshed it since the first check.
         if !lock.holds_path(&lock_path)
             || !revalidate_workspace(&path, &info)
-            || !workspace_is_removable(&path, owner, lecture_id, fingerprint, now)
+            || !workspace_is_removable(&path, &info, owner, lecture_id, fingerprint, now)
         {
             continue;
         }
@@ -1132,26 +1028,9 @@ fn sweep_resume_workspaces(base: &Path, lecture_id: i64, fingerprint: &str, curr
 
 /// Renames a locked workspace out of the way before releasing its lock, so a
 /// newer download cannot have its fresh workspace deleted, then removes it.
-fn discard_workspace(dir: &Path, ident: &std_fs::Metadata, lecture_id: i64, lock: LockFile) {
-    if !revalidate_workspace(dir, ident) {
-        return;
-    }
-    let parent = dir
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let suffix = uuid::Uuid::new_v4().simple().to_string();
-    let trash = parent.join(format!(
-        ".rust-lecture-{lecture_id}-trash-{}",
-        &suffix[..16]
-    ));
-    match std_fs::rename(dir, &trash) {
-        Ok(()) => {
-            drop(lock);
-            let _ = std_fs::remove_dir_all(&trash);
-        }
-        // Leave a workspace that cannot be moved aside for the TTL sweep.
-        Err(_) => drop(lock),
+fn discard_workspace(dir: &Path, ident: &std_fs::Metadata, lecture_id: i64, _lock: LockFile) {
+    if let Ok(workspace) = WorkspaceDir::open(dir, ident) {
+        let _ = workspace.retire(lecture_id);
     }
 }
 

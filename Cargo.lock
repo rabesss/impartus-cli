@@ -659,6 +659,7 @@ dependencies = [
  "libc",
  "reqwest",
  "rusqlite",
+ "rustix",
  "secrecy",
  "serde",
  "serde_json",

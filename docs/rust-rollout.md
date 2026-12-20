@@ -26,7 +26,10 @@ own acceptance criteria are met.
 ## Headless core support boundary
 
 The initial Rust rollout is Unix-only for private library state, token caching,
-advisory locks and supervised local player IPC. Do not use Rust to create or
+advisory locks, private scratch workspaces and supervised local player IPC.
+Scratch cleanup and metadata I/O require a verified directory handle. They
+fail closed with an unsupported-operation error on non-Unix systems rather
+than falling back to pathname-based removal. Do not use Rust to create or
 migrate Windows state until the Go-compatible ACL and locking checks are
 implemented and tested. The existing Go release is unaffected.
 
