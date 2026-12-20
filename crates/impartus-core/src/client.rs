@@ -362,16 +362,18 @@ impl ImpartusClient {
         let mut touched_unlisted = false;
 
         for hop in 0..=MAX_REDIRECTS {
-            validate_media_url(&current_url)?;
             let origin = origin_key(&current_url);
             let is_allowed = !touched_unlisted && self.allowed_origins.contains(&origin);
             touched_unlisted |= !self.allowed_origins.contains(&origin);
 
+            // Runs before the scheme check so an unlisted http:// origin reports
+            // the strict policy rather than a generic HTTPS error.
             if !is_allowed && self.strict_media_origins {
                 return Err(Error::StrictMediaOriginRefused {
                     origin: label(&origin),
                 });
             }
+            validate_media_url(&current_url)?;
 
             let request_url = if is_allowed {
                 current_url.clone()
@@ -989,7 +991,7 @@ fn write_token_cache(path: &Path, token: &SecretString) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     if parent != Path::new(".") {
-        fs::create_dir_all(parent)?;
+        prepare_token_cache_dir(parent)?;
     }
     let tmp = parent.join(format!(".token.tmp.{}", uuid::Uuid::new_v4()));
 
@@ -1021,6 +1023,52 @@ fn write_token_cache(path: &Path, token: &SecretString) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     write_res
+}
+
+/// Creates a missing token-cache directory at 0700 and refuses one that is a
+/// symlink, owned by another user, or writable by group or others, since
+/// anyone who can write there can swap or plant the cache file. Read access
+/// alone is tolerated: the file itself is 0600.
+#[cfg(unix)]
+fn prepare_token_cache_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+            fs::symlink_metadata(dir)?
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(Error::InvalidConfig(format!(
+            "token cache directory is not a real directory: {}",
+            dir.display()
+        )));
+    }
+    // SAFETY: `geteuid` has no preconditions and always succeeds.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(Error::InvalidConfig(format!(
+            "token cache directory {} must be owned by the current user",
+            dir.display()
+        )));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err(Error::InvalidConfig(format!(
+            "token cache directory {} must not be writable by group or others (chmod 700)",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn prepare_token_cache_dir(_dir: &Path) -> Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1141,6 +1189,54 @@ seg0.ts
                 .unwrap_err()
                 .to_string();
             assert!(!err.contains("tok") && !err.contains("0x1"), "{err}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn token_cache_creates_a_private_parent_and_refuses_unsafe_ones() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::private_tempdir().unwrap();
+        let token = SecretString::from("tok_cache_dir".to_string());
+        let mode = |p: &Path| fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777;
+
+        let nested = dir.path().join("a").join("b");
+        write_token_cache(&nested.join("token"), &token).unwrap();
+        assert_eq!(mode(&dir.path().join("a")), 0o700);
+        assert_eq!(mode(&nested), 0o700);
+        assert_eq!(mode(&nested.join("token")), 0o600);
+
+        for open in [0o720, 0o702, 0o770, 0o777, 0o1777] {
+            let shared = dir.path().join(format!("shared-{open:o}"));
+            fs::create_dir(&shared).unwrap();
+            fs::set_permissions(&shared, fs::Permissions::from_mode(open)).unwrap();
+            let err = write_token_cache(&shared.join("token"), &token)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("group or others"), "{open:o}: {err}");
+            assert_eq!(fs::read_dir(&shared).unwrap().count(), 0);
+        }
+
+        let readable = dir.path().join("readable");
+        fs::create_dir(&readable).unwrap();
+        fs::set_permissions(&readable, fs::Permissions::from_mode(0o755)).unwrap();
+        write_token_cache(&readable.join("token"), &token).unwrap();
+        assert_eq!(mode(&readable), 0o755);
+
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&nested, &link).unwrap();
+        let err = write_token_cache(&link.join("token2"), &token)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not a real directory"), "{err}");
+        assert!(!nested.join("token2").exists());
+
+        // SAFETY: `geteuid` has no preconditions and always succeeds.
+        if unsafe { libc::geteuid() } != 0 {
+            let err = write_token_cache(Path::new("/impartus-token-cache-test"), &token)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("owned by the current user"), "{err}");
         }
     }
 }

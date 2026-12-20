@@ -87,8 +87,8 @@ const MAX_PERCENT_DECODE_DEPTH: usize = 3;
 
 /// Spellings of `token` that a URL, header or diagnostic can carry: raw,
 /// with and without a `Bearer` scheme, percent-encoded up to twice,
-/// JSON-escaped, and whole-value base64/base64url. Longest first, so a short
-/// spelling never consumes part of a longer one.
+/// JSON-escaped, whole-value base64/base64url, and hex in either case.
+/// Longest first, so a short spelling never consumes part of a longer one.
 fn token_variants(token: &SecretString) -> Vec<String> {
     use base64::Engine as _;
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -111,6 +111,9 @@ fn token_variants(token: &SecretString) -> Vec<String> {
         for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
             encoded_bases.push(engine.encode(base.as_bytes()));
         }
+        let hex: String = base.bytes().map(|b| format!("{b:02x}")).collect();
+        encoded_bases.push(hex.to_ascii_uppercase());
+        encoded_bases.push(hex);
     }
     let mut out: Vec<String> = Vec::new();
     let mut frontier: Vec<String> = bases.into_iter().chain(encoded_bases).collect();
@@ -403,5 +406,23 @@ mod tests {
             displayable_origin("https://cdn.example.com", &tok).as_deref(),
             Some("https://cdn.example.com")
         );
+    }
+
+    #[test]
+    fn hex_encoded_tokens_are_caught() {
+        let tok = SecretString::from("Tok_AbC123".to_string());
+        let lower: String = "Tok_AbC123".bytes().map(|b| format!("{b:02x}")).collect();
+        let upper = lower.to_ascii_uppercase();
+
+        assert!(displayable_origin(&format!("https://{lower}.cdn.example"), &tok).is_none());
+        let host = Url::parse(&format!("https://{upper}.cdn.example/seg.ts")).unwrap();
+        assert!(withhold_bearer_from_url(&host, &tok).is_none());
+
+        let query = Url::parse(&format!("https://cdn.example.com/seg.ts?h={upper}&v=1")).unwrap();
+        let out = withhold_bearer_from_url(&query, &tok).unwrap();
+        assert_eq!(out.query(), Some("v=1"));
+
+        let text = format!("GET /x/{lower}/{upper} failed");
+        assert_eq!(redact_token(&text, &tok), "GET /x/REDACTED/REDACTED failed");
     }
 }
