@@ -120,10 +120,10 @@ class WorkflowInventoryTest(unittest.TestCase):
     def test_only_known_workflows_exist(self):
         self.assertEqual({path.name for path in workflow_paths()}, self.EXPECTED)
 
-    def test_release_builds_run_on_prs_that_can_change_them(self):
-        paths = workflow("release.yml")["on"]["pull_request"]["paths"]
-        for required in ("Cargo.lock", "crates/**", ".github/workflows/release.yml"):
-            self.assertIn(required, paths)
+    def test_release_runs_only_where_its_jobs_can_run(self):
+        # Every release job is gated on main or a manual dispatch, so a PR
+        # trigger would only add an all-skipped run.
+        self.assertEqual(set(workflow("release.yml")["on"]), {"push", "workflow_dispatch"})
 
     def test_pr_title_scopes_name_the_rust_workspace(self):
         scopes = workflow("lint-pr.yml")["jobs"]["semantic-pr"]["steps"][0]["with"]["scopes"].split()
