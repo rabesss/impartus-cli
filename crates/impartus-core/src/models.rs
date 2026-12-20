@@ -138,7 +138,7 @@ pub struct StreamInfo {
     pub url: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ParsedPlaylist {
     pub key_url: Option<String>,
     pub title: String,
@@ -152,6 +152,23 @@ pub struct ParsedPlaylist {
     pub session_id: i64,
     pub seq_no: i64,
     pub has_multiple_views: bool,
+}
+
+impl std::fmt::Debug for ParsedPlaylist {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParsedPlaylist")
+            .field("key_url", &self.key_url.as_ref().map(|_| "[REDACTED]"))
+            .field("title", &self.title)
+            .field("first_view_segments", &self.first_view_urls.len())
+            .field("second_view_segments", &self.second_view_urls.len())
+            .field("id", &self.id)
+            .field("institute_id", &self.institute_id)
+            .field("subject_id", &self.subject_id)
+            .field("session_id", &self.session_id)
+            .field("seq_no", &self.seq_no)
+            .field("has_multiple_views", &self.has_multiple_views)
+            .finish()
+    }
 }
 
 /// 1-based inclusive range selection in chronological order (matching Go `Lectures.SelectForDownload`).
@@ -261,5 +278,29 @@ mod tests {
 
         let dup = vec![lec(100, 0, 1, 2), lec(100, 0, 0, 0)];
         assert!(select_for_download_ttid_in_scope(&dup, 100, 1, 2, false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+
+    #[test]
+    fn playlist_debug_hides_key_and_segment_urls() {
+        let playlist = ParsedPlaylist {
+            key_url: Some("https://a.impartus.com/key?token=tok_secret".into()),
+            title: "t".into(),
+            first_view_urls: vec!["https://cdn.example.com/s?token=tok_secret".into()],
+            second_view_urls: vec![],
+            first_durations: vec![1.0],
+            second_durations: vec![],
+            id: 1,
+            institute_id: 1,
+            subject_id: 1,
+            session_id: 1,
+            seq_no: 1,
+            has_multiple_views: false,
+        };
+        assert!(!format!("{playlist:?}").contains("tok_secret"));
     }
 }

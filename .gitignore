@@ -31,13 +31,21 @@
 !ui/test/*.ts
 !ui/scripts/*.ts
 
-# Rust workspace (impartus-core, impartus-cli) and isolated Rune GUI workspace
+# Rust workspace (impartus-core, impartus-cli) and isolated Rune GUI workspace.
+# Only sources are re-included: commands run inside a crate can also leave
+# account settings, token caches, databases or env files behind.
 !/Cargo.toml
 !/Cargo.lock
-!crates/**
-!gui/Cargo.toml
-!gui/Cargo.lock
-!gui/impartus-gui/**
+!/crates/*/Cargo.toml
+!/crates/*/README.md
+!/crates/**/*.rs
+!/crates/**/migrations/*.sql
+!/gui/Cargo.toml
+!/gui/Cargo.lock
+!/gui/impartus-gui/Cargo.toml
+!/gui/impartus-gui/**/*.rs
+!/gui/impartus-gui/fixtures/*.ts
+!/gui/impartus-gui/screenshots/*.png
 
 !/CHANGELOG.md
 !/Dockerfile

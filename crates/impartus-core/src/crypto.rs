@@ -20,15 +20,14 @@ pub fn derive_decryption_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
             raw.len()
         )));
     }
-    let mut derived: Vec<u8> = raw[2..].iter().copied().rev().collect();
+    let derived = Zeroizing::new(raw[2..].iter().copied().rev().collect::<Vec<u8>>());
     if !matches!(derived.len(), 16 | 24 | 32) {
-        derived.clear();
         return Err(Error::Crypto(format!(
             "derived AES key has invalid length: {} (expected 16, 24, or 32)",
             raw.len() - 2
         )));
     }
-    Ok(Zeroizing::new(derived))
+    Ok(derived)
 }
 
 /// Decrypts an Impartus HLS chunk in place using a zero IV and strips PKCS7 padding
