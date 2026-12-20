@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+use crate::config::Config;
+use crate::error::Error;
 use crate::library::Library;
 use crate::player;
 
@@ -134,10 +136,7 @@ fn check_config(path: &Path) -> DoctorCheck {
             };
         }
     }
-    match fs::read_to_string(path).and_then(|s| {
-        serde_json::from_str::<serde_json::Value>(&s)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    }) {
+    match Config::load(Some(path)) {
         Ok(_) => DoctorCheck {
             name: "config".into(),
             status: CheckStatus::Pass,
@@ -146,7 +145,18 @@ fn check_config(path: &Path) -> DoctorCheck {
         Err(e) => DoctorCheck {
             name: "config".into(),
             status: CheckStatus::Fail,
-            detail: format!("invalid config JSON: {e}"),
+            // Both serde and runtime validators can quote the supplied value.
+            detail: match e {
+                Error::Json(err) => format!(
+                    "invalid config JSON or field type at line {}, column {}",
+                    err.line(),
+                    err.column()
+                ),
+                Error::Io(err) => format!("cannot read config file: {}", err.kind()),
+                Error::CredentialsRequired => "username and password are required".into(),
+                Error::InvalidSelection(_) => "invalid selection in config".into(),
+                _ => "config or environment overrides failed validation".into(),
+            },
         },
     }
 }
@@ -277,6 +287,26 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn doctor_rejects_invalid_types_and_values_without_echoing_input() {
+        let dir = tempdir().unwrap();
+        let cfg = dir.path().join("config.json");
+        for input in [
+            r#"{"numWorkers":"SYNTHETIC_MARKER"}"#,
+            r#"{"username":"demo","password":"test","baseUrl":"https://example.invalid","quality":"SYNTHETIC_MARKER"}"#,
+        ] {
+            fs::write(&cfg, input).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let check = check_config(&cfg);
+            assert_eq!(check.status, CheckStatus::Fail);
+            assert!(!check.detail.contains("SYNTHETIC_MARKER"));
+        }
+    }
+
+    #[test]
     fn doctor_checks_config_token_state_runtime_and_library() {
         let dir = tempdir().unwrap();
         let cfg = dir.path().join("config.json");
@@ -302,7 +332,11 @@ mod tests {
         assert_eq!(r1.checks[6].status, CheckStatus::Pass);
 
         // World-readable config fails
-        fs::write(&cfg, b"{}").unwrap();
+        fs::write(
+            &cfg,
+            br#"{"username":"demo","password":"test","baseUrl":"https://example.invalid"}"#,
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

@@ -188,7 +188,25 @@ impl Event {
     }
 }
 
-/// Scrubs URL credentials and bearer tokens embedded in free-form strings.
+/// Drop the entire diagnostic when it includes a credential label. Trying to
+/// infer where a quoted, multiline, or combined header value ends is unsafe.
+fn credential_label(word: &str) -> bool {
+    is_sensitive_key(word)
+        || matches!(
+            word.to_ascii_lowercase().as_str(),
+            "basic"
+                | "bearer"
+                | "passwd"
+                | "pwd"
+                | "username"
+                | "jwt"
+                | "sessionid"
+                | "sessiontoken"
+                | "idtoken"
+        )
+}
+
+/// Scrubs free-form diagnostics before NDJSON emission or durable storage.
 pub fn scrub_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.char_indices().peekable();
@@ -212,24 +230,19 @@ pub fn scrub_text(input: &str) -> String {
             }
             continue;
         }
-        if rest
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
-        {
-            out.push_str("Bearer REDACTED");
-            let after_prefix = &rest[7..];
-            let token_len = after_prefix
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | ',' | ';')
-                })
-                .unwrap_or(after_prefix.len());
-            let target = idx + 7 + token_len;
-            while let Some(&(next_idx, _)) = chars.peek() {
-                if next_idx < target {
-                    chars.next();
-                } else {
-                    break;
-                }
+        // Split on punctuation too: X-Api-Key, IMPARTUS_PASSWORD, JSON
+        // assignments, and whitespace-separated headers all use this path.
+        if ch.is_ascii_alphanumeric() {
+            let end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric())
+                .unwrap_or(rest.len());
+            let word = &rest[..end];
+            if credential_label(word) {
+                return "REDACTED".into();
+            }
+            out.push_str(word);
+            while chars.peek().is_some_and(|(i, _)| *i < idx + end) {
+                chars.next();
             }
             continue;
         }
@@ -243,12 +256,25 @@ pub fn scrub_text(input: &str) -> String {
 pub fn scrub_json_value(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            for (k, v) in map.iter_mut() {
-                if is_sensitive_key(k) {
-                    redact_all_strings(v);
-                } else {
-                    scrub_json_value(v);
+            for (key, mut value) in std::mem::take(map) {
+                if key == "sessionId" && value.is_i64() {
+                    // Public numeric lecture identity, not a session credential.
+                    map.insert(key, value);
+                    continue;
                 }
+                if credential_label(key.trim()) {
+                    // Keep only the safe field name, never its nested keys,
+                    // numbers or values.
+                    map.insert(key, Value::String("REDACTED".into()));
+                    continue;
+                }
+                let safe_key = scrub_text(&key);
+                if safe_key != key {
+                    value = Value::String("REDACTED".into());
+                } else {
+                    scrub_json_value(&mut value);
+                }
+                map.insert(safe_key, value);
             }
         }
         Value::Array(items) => {
@@ -258,23 +284,6 @@ pub fn scrub_json_value(value: &mut Value) {
         }
         Value::String(s) => {
             *s = scrub_text(s);
-        }
-        _ => {}
-    }
-}
-
-fn redact_all_strings(value: &mut Value) {
-    match value {
-        Value::String(s) => *s = "REDACTED".to_string(),
-        Value::Array(items) => {
-            for item in items.iter_mut() {
-                redact_all_strings(item);
-            }
-        }
-        Value::Object(map) => {
-            for (_, v) in map.iter_mut() {
-                redact_all_strings(v);
-            }
         }
         _ => {}
     }
@@ -412,6 +421,34 @@ mod tests {
         }
         assert_eq!(scrub_text("日本語"), "日本語");
         assert_eq!(scrub_text("ééééabc"), "ééééabc");
+    }
+
+    #[test]
+    fn ordinary_diagnostic_credentials_and_object_keys_do_not_reach_ndjson() {
+        for message in [
+            "Authorization: Basic SYNTHETIC_MARKER",
+            "Set-Cookie: name=SYNTHETIC_MARKER; Path=/",
+            "Impartus_PASSWORD = 'SYNTHETIC_MARKER with spaces'",
+            "X-API-KEY: SYNTHETIC_MARKER",
+            "Bearer\t\tSYNTHETIC_MARKER",
+            r#"{"accessToken":"SYNTHETIC_MARKER"}"#,
+        ] {
+            let mut event = Event::failure("job-1", "check", message, Utc::now());
+            event.details = Some(json!({
+                "nested": [{"password=SYNTHETIC_MARKER": "SYNTHETIC_MARKER"}],
+                "authorization": {"SYNTHETIC_MARKER": 1234},
+                "refresh_token": 987654,
+                "count": 7
+            }));
+            let writer = EventWriter::new(Vec::new());
+            writer.emit(event).unwrap();
+            let output = String::from_utf8(writer.into_inner().unwrap()).unwrap();
+            assert!(!output.contains("SYNTHETIC_MARKER"));
+            let value: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(value["details"]["refresh_token"], "REDACTED");
+            assert_eq!(value["details"]["count"], 7);
+            assert_eq!(value["error"], "REDACTED");
+        }
     }
 
     #[test]

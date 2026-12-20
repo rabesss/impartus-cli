@@ -22,3 +22,16 @@ Compare each replacement with its corresponding older draft before retiring
 it. The separate pure-helper extraction in #358 is optional follow-up work,
 not part of #359 or this core slice. Keep the phase issues open until their
 own acceptance criteria are met.
+
+## Headless core support boundary
+
+The initial Rust rollout is Unix-only for private library state, token caching,
+advisory locks and supervised local player IPC. Do not use Rust to create or
+migrate Windows state until the Go-compatible ACL and locking checks are
+implemented and tested. The existing Go release is unaffected.
+
+The root workspace declares Rust 1.85. Check that floor separately from the
+newer pinned formatting and lint toolchain, on a Unix checkout of the root
+workspace, with `cargo +1.85.0 check --workspace --locked`. This check excludes
+the separate GUI workspace; the regular CI toolchain alone does not attest to
+minimum-version compatibility.

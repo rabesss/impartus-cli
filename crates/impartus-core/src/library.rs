@@ -361,6 +361,11 @@ impl Library {
     /// Opens or creates `library.db` with WAL verification, foreign keys, `synchronous=FULL`,
     /// `TransactionBehavior::Immediate` migrations, and symlink/permission checks.
     pub fn open(path: &Path) -> Result<Self> {
+        if !cfg!(unix) {
+            return Err(Error::InvalidConfig(
+                "private library state requires Unix permission checks".into(),
+            ));
+        }
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -492,8 +497,8 @@ impl Library {
     }
 
     /// Upserts a completed manifest and all materialized file rows atomically.
-    /// Missing digests are computed from the final files before the write
-    /// transaction so a repeated download cannot preserve a stale digest.
+    /// Recheck all current files and materialize missing digests before taking
+    /// the write lock. A supplied digest is a pin, not evidence of presence.
     pub fn record_manifest(&mut self, manifest: &Manifest) -> Result<()> {
         manifest.validate()?;
         let materialized = materialize_manifest_hashes(manifest)?;
@@ -701,10 +706,37 @@ impl Library {
     }
 
     /// Coalesces one playback checkpoint. Older checkpoints are accepted as no-ops so
-    /// concurrent writers cannot regress resume state, matching Go's `RecordPlayback`.
+    /// concurrent writers cannot regress resume state. As in Go's `RecordPlayback`,
+    /// allow at most five minutes of clock skew; repair older poisoned rows on write.
     pub fn upsert_playback(&mut self, state: &PlaybackState) -> Result<()> {
-        let last_played_at = format_utc_nanos(parse_utc(state.last_played_at.trim())?);
-        let now = format_utc_nanos(Utc::now());
+        let artifact_id = state.artifact_id.trim();
+        if artifact_id.is_empty() {
+            return Err(Error::InvalidSelection(
+                "playback artifact ID is required".into(),
+            ));
+        }
+        let pos = state.position_seconds;
+        let duration = state.duration_seconds;
+        if !pos.is_finite()
+            || !duration.is_finite()
+            || pos < 0.0
+            || duration < 0.0
+            || (duration > 0.0 && pos > duration)
+        {
+            return Err(Error::InvalidSelection(
+                "invalid playback position or duration".into(),
+            ));
+        }
+        let now = Utc::now();
+        let latest = now + chrono::Duration::minutes(5);
+        let played = parse_utc(state.last_played_at.trim())?;
+        let last_played_at = format_utc_nanos(played);
+        if played > latest || last_played_at == "0001-01-01T00:00:00.000000000Z" {
+            return Err(Error::InvalidSelection(
+                "invalid playback checkpoint time".into(),
+            ));
+        }
+        let now = format_utc_nanos(now);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -731,14 +763,15 @@ impl Library {
                completed = CASE WHEN playback.completed = 1 OR excluded.completed = 1 THEN 1 ELSE 0 END,
                last_played_at = excluded.last_played_at,
                updated_at = excluded.updated_at
-             WHERE excluded.last_played_at >= playback.last_played_at",
+             WHERE excluded.last_played_at >= playback.last_played_at OR playback.last_played_at > ?7",
             params![
-                state.artifact_id,
-                state.position_seconds.max(0.0),
-                state.duration_seconds.max(0.0),
+                artifact_id,
+                pos,
+                duration,
                 if state.completed { 1 } else { 0 },
                 last_played_at,
                 now,
+                format_utc_nanos(latest),
             ],
         )?;
         tx.commit()?;
@@ -834,7 +867,7 @@ impl Library {
     pub fn complete_job_with_manifest(&mut self, job_id: &str, manifest: &Manifest) -> Result<()> {
         manifest.validate()?;
 
-        // Backfill any empty file hashes with stability checks before opening the write txn.
+        // Verify pins as well as missing digests before opening the write txn.
         let materialized = materialize_manifest_hashes(manifest).map_err(|e| match e {
             Error::FileUnstable(message) => Error::JobOutputUnstable(message),
             other => other,
@@ -1258,20 +1291,30 @@ fn row_to_raw_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawJobRow> {
     })
 }
 
-/// Computes digests for manifest files that do not pin one, verifying the file
-/// size against the manifest before the surrounding write transaction starts.
+/// Canonicalize external selections just like Manifest::build, then verify
+/// every current file on a stable, non-symlink descriptor.
 fn materialize_manifest_hashes(manifest: &Manifest) -> Result<Manifest> {
     let mut materialized = manifest.clone();
+    let id = manifest.identity()?;
+    materialized.selection.views = id.views.to_string();
+    materialized.selection.quality = id.quality.to_string();
+    materialized.selection.audio_format =
+        id.audio_format.map(|f| f.to_string()).unwrap_or_default();
     for f in &mut materialized.files {
-        if !f.sha256.is_empty() {
-            continue;
-        }
+        f.view = f.view.parse::<View>()?.to_string();
+        f.container = normalize_container(&f.container);
         let (bytes, sha) = hash_regular_file(Path::new(&f.path))
             .map_err(|e| Error::FileUnstable(format!("failed to hash {}: {e}", f.path)))?;
         if bytes != f.bytes {
             return Err(Error::FileUnstable(format!(
                 "size drift on {}: expected {}, got {bytes}",
                 f.path, f.bytes
+            )));
+        }
+        if !f.sha256.is_empty() && f.sha256 != sha {
+            return Err(Error::FileUnstable(format!(
+                "digest mismatch on {}",
+                f.path
             )));
         }
         f.sha256 = sha;
@@ -1319,6 +1362,10 @@ fn upsert_manifest_tx(
             created_at, updated_at
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
         ON CONFLICT(artifact_id) DO UPDATE SET
+            views = excluded.views,
+            quality = excluded.quality,
+            audio_only = excluded.audio_only,
+            audio_format = excluded.audio_format,
             manifest_json = excluded.manifest_json,
             produced_at = excluded.produced_at,
             updated_at = excluded.updated_at
@@ -1631,6 +1678,15 @@ mod tests {
         }
     }
 
+    #[cfg(not(unix))]
+    #[test]
+    fn unsupported_targets_do_not_create_library_state() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state/library.db");
+        assert!(matches!(Library::open(&path), Err(Error::InvalidConfig(_))));
+        assert!(!path.parent().unwrap().exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn library_rejects_non_private_and_symlink_state_paths() {
@@ -1674,6 +1730,9 @@ mod tests {
             audio_format: None,
         };
         let aid = id.artifact_id().unwrap();
+        let path = dir.path().join("lecture_1.mp4");
+        fs::write(&path, b"\x00\x00\x00\x18ftypisom").unwrap();
+        let (bytes, sha256) = hash_regular_file(&path).unwrap();
         let manifest = Manifest {
             schema_version: SCHEMA_VERSION_V1,
             artifact_id: aid.clone(),
@@ -1685,12 +1744,12 @@ mod tests {
                 audio_format: String::new(),
             },
             files: vec![ManifestFile {
-                path: "/tmp/lecture_1.mp4".into(),
+                path: path.to_string_lossy().into_owned(),
                 role: "video".into(),
                 view: "left".into(),
                 container: "mp4".into(),
-                bytes: 12345,
-                sha256: "a".repeat(64),
+                bytes,
+                sha256,
             }],
             produced_at: Utc::now(),
             producer: Producer {
@@ -1922,6 +1981,157 @@ mod tests {
                 version: "0.1.0".into(),
             },
         }
+    }
+
+    #[test]
+    fn job_diagnostics_scrub_sensitive_text_before_persistence() {
+        let dir = tempdir().unwrap();
+        let mut lib = Library::open(&dir.path().join("library.db")).unwrap();
+        let expected = video_expected(sample_lecture(), &dir.path().join("local.mp4"));
+        let job = Uuid::new_v4().to_string();
+        lib.create_job(&job, JobKind::Download, expected).unwrap();
+        lib.start_job(&job).unwrap();
+        lib.mark_running_jobs_recoverable(JobKind::Download)
+            .unwrap();
+        lib.set_recoverable_summary(&job, "Cookie: session=SYNTHETIC_MARKER")
+            .unwrap();
+        assert_eq!(lib.get_job(&job).unwrap().error_summary, "REDACTED");
+        lib.fail_job(&job, "config: password = SYNTHETIC_MARKER")
+            .unwrap();
+        assert_eq!(lib.get_job(&job).unwrap().error_summary, "REDACTED");
+    }
+
+    #[test]
+    fn pinned_files_must_still_exist_and_match_before_either_commit() {
+        let dir = tempdir().unwrap();
+        let mut lib = Library::open(&dir.path().join("library.db")).unwrap();
+        let path = dir.path().join("local.mp4");
+        let bytes = b"\x00\x00\x00\x18ftypisom";
+        fs::write(&path, bytes).unwrap();
+        let mut expected = video_expected(sample_lecture(), &path);
+        expected.files[0].sha256 = hash_regular_file(&path).unwrap().1;
+        let manifest = expected.build_manifest().unwrap();
+        let job = Uuid::new_v4().to_string();
+        lib.create_job(&job, JobKind::Download, expected).unwrap();
+        lib.start_job(&job).unwrap();
+        for replacement in [
+            None,
+            Some(b"\x00\x00\x00\x18ftypmp42".as_slice()),
+            Some(b"short"),
+        ] {
+            match replacement {
+                None => fs::remove_file(&path).unwrap(),
+                Some(data) => fs::write(&path, data).unwrap(),
+            }
+            assert!(matches!(
+                lib.record_manifest(&manifest),
+                Err(Error::FileUnstable(_))
+            ));
+            assert!(matches!(
+                lib.complete_job_with_manifest(&job, &manifest),
+                Err(Error::JobOutputUnstable(_))
+            ));
+            assert!(lib.list_artifact_ids().unwrap().is_empty());
+            assert_eq!(lib.get_job(&job).unwrap().status, JobStatus::Running);
+        }
+        fs::write(&path, bytes).unwrap();
+        lib.complete_job_with_manifest(&job, &manifest).unwrap();
+        assert_eq!(lib.get_job(&job).unwrap().status, JobStatus::Completed);
+    }
+
+    #[test]
+    fn direct_aliases_keep_selection_columns_and_manifest_canonical() {
+        let dir = tempdir().unwrap();
+        let mut lib = Library::open(&dir.path().join("library.db")).unwrap();
+        let path = dir.path().join("local.mp4");
+        fs::write(&path, b"\x00\x00\x00\x18ftypisom").unwrap();
+        let mut manifest = video_expected(sample_lecture(), &path)
+            .build_manifest()
+            .unwrap();
+        manifest.selection.views = " FIRST ".into();
+        manifest.selection.quality = " 720 ".into();
+        manifest.selection.audio_format = "unused".into();
+        manifest.files[0].view = "first".into();
+        manifest.files[0].container = ".MP4".into();
+        for repair_alias in [false, true] {
+            if repair_alias {
+                // Recreate a legacy row whose denormalized columns used the alias.
+                lib.conn
+                    .execute("UPDATE artifacts SET views='first'", [])
+                    .unwrap();
+            }
+            lib.record_manifest(&manifest).unwrap();
+            let stored = lib.get_manifest(&manifest.artifact_id).unwrap().unwrap();
+            assert_eq!(stored.selection.views, "left");
+            assert_eq!(stored.selection.quality, "720");
+            assert_eq!(stored.selection.audio_format, "");
+            assert_eq!(stored.files[0].view, "left");
+            assert_eq!(stored.files[0].container, "mp4");
+            let canonical: bool = lib.conn.query_row(
+                "SELECT views='left' AND quality='720' AND audio_format='' FROM artifacts WHERE artifact_id=?1",
+                params![manifest.artifact_id], |row| row.get(0)).unwrap();
+            assert!(canonical);
+        }
+    }
+
+    #[test]
+    fn playback_rejects_invalid_values_and_repairs_poisoned_resume_time() {
+        let dir = tempdir().unwrap();
+        let mut lib = Library::open(&dir.path().join("library.db")).unwrap();
+        let path = dir.path().join("local.mp4");
+        fs::write(&path, b"\x00\x00\x00\x18ftypisom").unwrap();
+        let manifest = video_expected(sample_lecture(), &path)
+            .build_manifest()
+            .unwrap();
+        lib.record_manifest(&manifest).unwrap();
+        let valid = PlaybackState {
+            artifact_id: manifest.artifact_id,
+            position_seconds: 12.0,
+            duration_seconds: 0.0,
+            completed: false,
+            last_played_at: format_utc_nanos(Utc::now()),
+        };
+        let future = format_utc_nanos(Utc::now() + chrono::Duration::hours(1));
+        for (pos, duration) in [
+            (-1.0, 0.0),
+            (1.0, -1.0),
+            (f64::NAN, 1.0),
+            (0.0, f64::NAN),
+            (f64::INFINITY, 0.0),
+            (0.0, f64::INFINITY),
+            (2.0, 1.0),
+        ] {
+            assert!(
+                lib.upsert_playback(&PlaybackState {
+                    position_seconds: pos,
+                    duration_seconds: duration,
+                    ..valid.clone()
+                })
+                .is_err()
+            );
+        }
+        for timestamp in ["0001-01-01T00:00:00Z", &future] {
+            assert!(
+                lib.upsert_playback(&PlaybackState {
+                    last_played_at: timestamp.into(),
+                    ..valid.clone()
+                })
+                .is_err()
+            );
+        }
+        assert!(lib.get_playback(&valid.artifact_id).unwrap().is_none());
+        lib.upsert_playback(&valid).unwrap();
+        lib.conn
+            .execute(
+                "UPDATE playback SET position_seconds=500, last_played_at=?1",
+                params![future],
+            )
+            .unwrap();
+        lib.upsert_playback(&valid).unwrap();
+        assert_eq!(
+            lib.get_playback(&valid.artifact_id).unwrap().unwrap(),
+            valid
+        );
     }
 
     #[test]
