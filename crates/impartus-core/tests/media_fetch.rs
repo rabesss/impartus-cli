@@ -56,8 +56,13 @@ fn login_reply() -> Reply {
 }
 
 async fn signed_in(api: &Mock, strict: bool) -> ImpartusClient {
+    signed_in_with_budget(api, strict, "3m").await
+}
+
+async fn signed_in_with_budget(api: &Mock, strict: bool, retry_budget: &str) -> ImpartusClient {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = Config {
+        retry_budget: retry_budget.into(),
         username: "student@example.com".into(),
         password: SecretString::from("pw".to_string()),
         base_url: format!("{}/api", api.base),
@@ -216,4 +221,46 @@ async fn decryption_key_fetch_validates_length_and_size() {
     assert!(client.fetch_decryption_key(&url).await.is_err());
     let err = client.fetch_decryption_key(&url).await.unwrap_err();
     assert!(err.to_string().contains("maximum size"), "{err}");
+}
+
+#[tokio::test]
+async fn transient_media_failures_are_retried_within_the_budget() {
+    let api = mock(
+        "127.0.0.1",
+        vec![
+            login_reply(),
+            (503, vec![], vec![]),
+            (429, vec![("Retry-After", "0".into())], vec![]),
+            (200, vec![], b"ok".to_vec()),
+        ],
+    )
+    .await;
+    let client = signed_in(&api, false).await;
+    let url = url::Url::parse(&format!("{}/seg.ts", api.base)).unwrap();
+    assert_eq!(client.get_media_bytes(&url).await.unwrap(), b"ok");
+    assert_eq!(api.requests.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn zero_retry_budget_and_auth_failures_are_not_retried() {
+    let api = mock(
+        "127.0.0.1",
+        vec![login_reply(), (503, vec![], vec![]), (200, vec![], vec![])],
+    )
+    .await;
+    let client = signed_in_with_budget(&api, false, "0s").await;
+    let url = url::Url::parse(&format!("{}/seg.ts", api.base)).unwrap();
+    let err = client.get_media_bytes(&url).await.unwrap_err();
+    assert!(err.to_string().contains("503"), "{err}");
+    assert_eq!(api.requests.lock().unwrap().len(), 2);
+
+    let api = mock(
+        "127.0.0.1",
+        vec![login_reply(), (401, vec![], vec![]), (200, vec![], vec![])],
+    )
+    .await;
+    let client = signed_in(&api, false).await;
+    let url = url::Url::parse(&format!("{}/seg.ts", api.base)).unwrap();
+    assert!(client.get_media_bytes(&url).await.is_err());
+    assert_eq!(api.requests.lock().unwrap().len(), 2);
 }

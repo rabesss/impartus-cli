@@ -23,10 +23,9 @@ strongly recommended; raise them but do not block on minor cases.
   following symlinks.
 - **Untrusted paths are validated.** Output names derived from upstream data
   cannot traverse (`..`) or escape the output directory.
-- **Non-loopback binds require opt-in.** `ListenAddr` other than loopback
-  (`0.0.0.0`, etc.) must be refused at startup unless `allowRemoteAccess`
-  (`IMPARTUS_ALLOW_REMOTE_ACCESS=1`) is set. The loopback server rejects
-  requests whose `Host` or `Origin` is not loopback.
+- **The server stays on loopback.** `impartus serve` binds 127.0.0.1 only and
+  ignores `listenAddr` and `allowRemoteAccess`. It rejects requests whose
+  `Host` or `Origin` is not loopback.
 - **Unauthenticated endpoints reveal nothing useful.** `/api/v1/health` returns
   only status and version, never which credentials are set.
 - **Subprocesses get argv arrays and no credentials.** ffmpeg and mpv are run

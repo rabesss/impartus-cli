@@ -554,7 +554,7 @@ impl PlaybackStream {
 
         let key_slot = match playlist.key_url.as_deref() {
             Some(url) if !url.is_empty() => {
-                let key = client.fetch_decryption_key(url).await?;
+                let key = client.fetch_playback_key(url).await?;
                 KeySlot::encrypted(key)
             }
             _ => KeySlot::clear(),

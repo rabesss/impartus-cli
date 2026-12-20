@@ -875,6 +875,9 @@ mod tests {
             password: SecretString::from("p".to_string()),
             download_location: dir.join("dl"),
             temp_dir_location: dir.join("temp"),
+            api_rate_limit: 20.0,
+            enable_jitter: false,
+            retry_budget: "0s".into(),
             ..Default::default()
         }
     }

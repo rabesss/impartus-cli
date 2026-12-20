@@ -740,6 +740,10 @@ impl Config {
         parse_go_duration(&self.http_timeout)
     }
 
+    pub fn retry_budget_duration(&self) -> Result<Duration> {
+        parse_go_duration(&self.retry_budget)
+    }
+
     pub fn parsed_view(&self) -> Result<View> {
         self.views.parse()
     }

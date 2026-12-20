@@ -119,22 +119,22 @@ protection manually with `chmod 600 config.json`.
 | `downloadLocation` | string | No | `"./downloads"` | Output directory |
 | `tokenCachePath` | string | No | `".token"` | Private bearer-token cache path; `IMPARTUS_TOKEN_CACHE` overrides it |
 | `tempDirLocation` | string | No | `"./temp"` | Temporary directory; failed downloads keep finished chunks here so a rerun resumes them (see [Resuming failed downloads](#resuming-failed-downloads)) |
-| `slides` | bool | No | `false` | Download slides alongside video |
+| `slides` | bool | No | `false` | Not used yet: accepted so existing configs keep loading. Was: download slides alongside video |
 | `audioOnly` | bool | No | `false` | Download audio only |
 | `audioFormat` | string | No | `"mp3"` | Audio format: `mp3`, `m4a`, `aac`, `opus` |
-| `numWorkers` | int | No | `5` | Concurrent lecture workers (1-50); active playlist downloads are bounded by per-lecture media workers to preserve the browser-observed burst envelope |
-| `rateLimit` | float | No | `100` | Download rate limit (0.1-100 req/sec) |
-| `apiRateLimit` | float | No | `2` | API rate limit (0.1-20 req/sec) |
-| `enablePipeline` | bool | No | `true` | Use bounded concurrent download+decrypt; set `false` to keep the legacy serial path |
+| `numWorkers` | int | No | `5` | Not used yet: accepted so existing configs keep loading. Lectures download one at a time; `downloadWorkersPerLecture` bounds segment concurrency (1-50) |
+| `rateLimit` | float | No | `100` | Media request rate for playlists, segments and keys, including retries (0.1-100 req/sec) |
+| `apiRateLimit` | float | No | `2` | Sign-in, token check, course and lecture list request rate (0.1-20 req/sec) |
+| `enablePipeline` | bool | No | `true` | Not used yet: accepted so existing configs keep loading. Downloads always use the bounded concurrent path |
 | `downloadWorkersPerLecture` | int | No | `12` | Download workers per lecture (1-12) |
-| `decryptWorkersPerLecture` | int | No | `4` | Decrypt workers per lecture (1-10) |
+| `decryptWorkersPerLecture` | int | No | `4` | Not used yet: accepted so existing configs keep loading. Segments are decrypted as they arrive (1-10) |
 | `httpTimeout` | string | No | `"10m"` | Timeout for the shared upstream HTTP client, including login, API, playlist, and media requests (30s-60m) |
 | `retryBudget` | string | No | `"3m"` | How long one media chunk, stream info, playlist or key request keeps retrying transient failures (5xx including 516, 408, 429, timeouts, connection resets) with jittered exponential backoff (0s-30m; `0s` disables retries). Only the time spent waiting between attempts counts against the budget; each attempt is bounded separately by `httpTimeout`, so a timed-out request can still be retried. Playback key requests cap the budget at 15s. 401 and other 4xx responses are never retried |
-| `enableJitter` | bool | No | `true` | Add small random delays to API requests |
+| `enableJitter` | bool | No | `true` | Add up to 250ms of random delay before API requests and randomize retry backoff |
 | `skipNoAudio` | bool | No | `false` | Skip lectures with no audio track |
-| `listenAddr` | string | No | `"127.0.0.1"` | API server bind address (loopback only unless `allowRemoteAccess` is set) |
-| `allowRemoteAccess` | bool | No | `false` | Permit a non-loopback `listenAddr` (e.g. `0.0.0.0`); required to expose the API on the network |
-| `progressTracking` | object | No | see below | Progress bar tracking configuration |
+| `listenAddr` | string | No | `"127.0.0.1"` | Not used yet: accepted so existing configs keep loading. `impartus serve` always binds 127.0.0.1 |
+| `allowRemoteAccess` | bool | No | `false` | Not used yet: accepted so existing configs keep loading. The server is never exposed beyond loopback |
+| `progressTracking` | object | No | see below | Not used yet: accepted so existing configs keep loading. Values are still validated |
 | `watch` | object | No | disabled | Generic durable lecture auto-download configuration |
 
 On Unix the token cache is written through a mode-0600 temporary file and an
@@ -149,6 +149,9 @@ For practical tuning profiles, failure symptoms, and a safe way to benchmark
 your connection, see [Download performance tuning](docs/download-performance.md).
 
 #### Progress tracking options
+
+The Rust CLI does not draw progress bars yet. These fields are validated so a
+bad value is still reported.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|

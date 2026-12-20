@@ -138,6 +138,39 @@ class ConfigDocsTest(unittest.TestCase):
             with self.subTest(field=key):
                 self.assertIn(f"`{key}`", readme)
 
+    def test_readme_marks_config_fields_the_code_ignores(self):
+        config = read("crates/impartus-core/src/config.rs")
+        body = config.split("pub struct Config {", 1)[1].split("\n}", 1)[0]
+        fields = re.findall(r"^\s*pub (\w+):", body, re.M)
+        code = "\n".join(
+            text for path, text in production_rust_sources()
+            if path != "crates/impartus-core/src/config.rs"
+        )
+        # Small `pub fn x(&self)` helpers that read exactly one field count
+        # as reads of that field when production code calls them.
+        accessors = {}
+        for name, fn_body in re.findall(
+            r"pub fn (\w+)\(&self\)[^{]*\{(.*?)\n    \}", config, re.S
+        ):
+            used = set(re.findall(r"self\.(\w+)", fn_body))
+            if len(used) == 1 and fn_body.count("\n") < 6:
+                accessors.setdefault(used.pop(), []).append(name)
+        readme = read("README.md")
+        for field in fields:
+            head, *rest = field.split("_")
+            key = head + "".join(part.title() for part in rest)
+            row = next((line for line in readme.splitlines() if line.startswith(f"| `{key}` |")), None)
+            if row is None:
+                continue
+            readers = [field] + accessors.get(field, [])
+            wired = any(re.search(rf"\.{name}\b", code) for name in readers)
+            with self.subTest(field=key):
+                self.assertEqual(
+                    "Not used yet" not in row,
+                    wired,
+                    f"README row for {key} must say 'Not used yet' exactly when no code reads it",
+                )
+
     def test_readme_documents_every_environment_override(self):
         config = read("crates/impartus-core/src/config.rs")
         readme = read("README.md")
