@@ -726,10 +726,13 @@ impl LectureWorkspace {
 
     fn one_off(dir: PathBuf, lecture_id: i64) -> Result<Self> {
         let cleanup = workspace_io::OneOff::create(&dir)?;
+        // Held for the directory's whole life, so the sweep never removes a
+        // one-off workspace that a running download still uses.
+        let lock = LockFile::try_acquire(&dir.join(RESUME_LOCK_NAME)).ok();
         Ok(Self {
             dir,
             lecture_id,
-            lock: None,
+            lock,
             resume: None,
             _one_off: Some(cleanup),
         })
@@ -944,6 +947,15 @@ fn parse_resume_name(name: &str) -> Option<(i64, &str)> {
     Some((owner.parse().ok()?, suffix))
 }
 
+fn parse_one_off_name(name: &str) -> Option<i64> {
+    let rest = name.strip_prefix(".rust-lecture-")?;
+    let (owner, suffix) = rest.split_once("-once-")?;
+    if suffix.len() != 32 || !suffix.bytes().all(is_lower_hex_digit) {
+        return None;
+    }
+    owner.parse().ok()
+}
+
 fn is_trash_name(name: &str) -> bool {
     let Some(rest) = name.strip_prefix(".rust-lecture-") else {
         return false;
@@ -972,19 +984,38 @@ fn workspace_is_removable(
     let Some((meta, info)) = read_resume_meta(dir, ident) else {
         return false;
     };
-    let stale = info
-        .modified()
-        .ok()
-        .and_then(|modified| now.duration_since(modified).ok())
-        .map(|age| age > RESUME_TTL)
-        .unwrap_or(false);
     let replaced = owner == lecture_id && meta.fingerprint != fingerprint;
-    stale || replaced
+    outlived_resume_ttl(&info, now) || replaced
 }
 
-/// Removes stale or replaced workspaces this lecture no longer uses, plus
-/// workspaces a previous run discarded but could not delete. Locked
-/// workspaces and workspaces not owned by this user are never touched.
+fn outlived_resume_ttl(info: &std_fs::Metadata, now: SystemTime) -> bool {
+    info.modified()
+        .ok()
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_some_and(|age| age > RESUME_TTL)
+}
+
+/// Removes a one-off workspace that a killed download left behind. Its
+/// directory mtime is checked before locking because taking the lock may
+/// create the lock file and refresh that mtime; a live download holds this
+/// lock for as long as the directory exists.
+fn sweep_one_off_workspace(path: &Path, info: &std_fs::Metadata, owner: i64, now: SystemTime) {
+    if !outlived_resume_ttl(info, now) {
+        return;
+    }
+    let lock_path = path.join(RESUME_LOCK_NAME);
+    let Ok(lock) = LockFile::try_acquire(&lock_path) else {
+        return;
+    };
+    if lock.holds_path(&lock_path) && revalidate_workspace(path, info) {
+        discard_workspace(path, info, owner, lock);
+    }
+}
+
+/// Removes stale or replaced workspaces this lecture no longer uses, stale
+/// one-off workspaces, and workspaces a previous run discarded but could not
+/// delete. Locked workspaces and workspaces not owned by this user are never
+/// touched.
 fn sweep_resume_workspaces(base: &Path, lecture_id: i64, fingerprint: &str, current_name: &str) {
     let Ok(entries) = std_fs::read_dir(base) else {
         return;
@@ -1015,6 +1046,10 @@ fn sweep_resume_workspaces(base: &Path, lecture_id: i64, fingerprint: &str, curr
             if let Ok(workspace) = WorkspaceDir::open(&path, &info) {
                 let _ = workspace.remove();
             }
+            continue;
+        }
+        if let Some(owner) = parse_one_off_name(name) {
+            sweep_one_off_workspace(&path, &info, owner, now);
             continue;
         }
         let Some((owner, _)) = parse_resume_name(name) else {
@@ -1596,6 +1631,70 @@ mod tests {
         assert_ne!(fresh.dir, stale_dir);
         assert!(!stale_dir.exists(), "stale playlist workspace was reused");
         fresh.close(true);
+    }
+
+    #[cfg(unix)]
+    fn backdate(path: &Path, age: Duration) {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sweep_removes_stale_one_off_workspaces_left_by_a_killed_download() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        let dir = tempdir().unwrap();
+        let cfg = resume_test_config(dir.path());
+        let base = cfg.temp_dir_location.clone();
+        std::fs::create_dir_all(&base).unwrap();
+        let once_name =
+            |id: i64| format!(".rust-lecture-{id}-once-{}", uuid::Uuid::new_v4().simple());
+        let scratch = |name: &str, mode: u32| {
+            let path = base.join(name);
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .unwrap();
+            std::fs::write(path.join("left_00000.ts"), b"chunk").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let old = RESUME_TTL + Duration::from_secs(60);
+
+        let killed = scratch(&once_name(7), 0o700);
+        backdate(&killed, old);
+        let recent = scratch(&once_name(7), 0o700);
+        let shared = scratch(&once_name(7), 0o755);
+        backdate(&shared, old);
+        let unrecognized = scratch(".rust-lecture-7-once-not-a-uuid", 0o700);
+        backdate(&unrecognized, old);
+        let running = LectureWorkspace::one_off(base.join(once_name(8)), 8).unwrap();
+        let running_dir = running.dir.clone();
+        std::fs::write(running_dir.join("left_00000.ts"), b"chunk").unwrap();
+        backdate(&running_dir, old);
+
+        let playlist = resume_test_playlist(42, &["https://cdn.example/a.ts"]);
+        let workspace =
+            open_lecture_workspace(&cfg, &playlist, View::Left, Quality::P720, None).unwrap();
+
+        assert!(!killed.exists(), "stale one-off workspace was kept");
+        assert!(recent.exists(), "recent one-off workspace was removed");
+        assert!(shared.exists(), "non-private workspace was removed");
+        assert!(unrecognized.exists(), "unrecognized directory was removed");
+        assert!(running_dir.exists(), "one-off workspace in use was removed");
+        let trash = std::fs::read_dir(&base)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains("-trash-"))
+            .count();
+        assert_eq!(trash, 0);
+
+        workspace.close(true);
+        drop(running);
+        assert!(!running_dir.exists());
     }
 
     #[cfg(unix)]
