@@ -29,7 +29,9 @@ small and free of GUI dependencies.
 | `watch` | Durable polling cycles over configured targets |
 | `events` | NDJSON lifecycle events (`--events`) |
 | `doctor` | Local prerequisite and permission checks |
-| `artifact`, `lockfile`, `selection` | Artifact identity, the single-watcher lock, lecture selection |
+| `process` | Child process builder that strips the login variables from ffmpeg and mpv |
+| `retry` | Jittered exponential backoff within `retryBudget` |
+| `artifact`, `error`, `lockfile`, `selection` | Artifact identity, error types, the single-watcher lock, lecture selection |
 
 ## Media origin policy
 
@@ -50,8 +52,8 @@ pathname-based behaviour. CI builds and tests the workspace on Windows to keep
 those paths compiling and failing safely.
 
 The root workspace declares Rust 1.89 as its floor. CI pins 1.98.1 for
-formatting, lint, tests and release builds; check the floor separately with
-`cargo +1.89.0 check --workspace --locked` on a Unix checkout.
+formatting, lint, tests and release builds and does not test the floor; check
+it with `cargo +1.89.0 check --workspace --locked` on a Unix checkout.
 
 ## Releases
 

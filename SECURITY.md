@@ -13,7 +13,7 @@ Do not include real account details, session material, private lecture metadata,
 Changes to these areas need careful review:
 
 - authentication handling
-- local API server authorization
+- the loopback API server's bind address and `Host`/`Origin` checks
 - the media origin policy (which origins receive the session token)
 - watch job recording and artifact commits
 - path handling and output filenames

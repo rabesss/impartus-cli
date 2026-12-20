@@ -1,16 +1,14 @@
+# The build copies only Cargo.toml, Cargo.lock and crates/. Keep git history,
+# build output and local state (configs, token caches, env files, databases,
+# logs, downloads) out of the context, including copies inside crates/.
 .git
-.github
-.factory
-.agents
-.tmp-bin
-.temp
-downloads
-dist
-coverage.out
-config.json
-.token
-*.log
-*.tmp
 target
-/gui/target
-/ui
+gui/target
+downloads
+temp
+**/config.json
+**/.token
+**/.env
+**/*.db
+**/*.db-*
+**/*.log

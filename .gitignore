@@ -11,7 +11,6 @@
 !/.github/**
 !/.dockerignore
 !/.gitleaks.toml
-!/.env.example
 !/.release-please-manifest.json
 !/release-please-config.json
 !/version.txt
@@ -23,7 +22,6 @@
 !/Cargo.toml
 !/Cargo.lock
 !/crates/*/Cargo.toml
-!/crates/*/README.md
 !/crates/**/*.rs
 !/crates/**/migrations/*.sql
 !/gui/Cargo.toml

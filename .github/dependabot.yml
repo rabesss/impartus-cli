@@ -1,5 +1,5 @@
-# Dependabot configuration for automated dependency updates
-# https://docs.github.com/en/code-security/dependabot/dependabot-version-updates
+# https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+# Reviewers come from .github/CODEOWNERS.
 
 version: 2
 updates:
@@ -19,18 +19,14 @@ updates:
     labels:
       - "dependencies"
       - "rust"
-    reviewers:
-      - "rabesss"
     groups:
       cargo-dependencies:
         patterns:
           - "*"
 
-  # Enable version updates for Docker base images.
-  # The Dockerfile pins dated tags (debian:bookworm-YYYYMMDD-slim@sha256) rather
-  # than rolling ones. For a rolling tag Dependabot records the tag itself as the
-  # version, so one closed digest PR (#75) suppressed every later debian refresh
-  # (#304). A dated tag gives each Debian refresh its own version.
+  # The Dockerfile pins a dated debian tag plus digest, so each Debian point
+  # release is a new version. A rolling tag let one closed digest PR suppress
+  # every later refresh (#304).
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
@@ -49,7 +45,6 @@ updates:
       # toolchain bump is a hand-made PR that changes both.
       - dependency-name: "rust"
 
-  # Enable version updates for GitHub Actions
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -63,5 +58,3 @@ updates:
     labels:
       - "dependencies"
       - "github-actions"
-    reviewers:
-      - "rabesss"

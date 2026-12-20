@@ -1,112 +1,117 @@
-# GitHub Labels Configuration
-# Labels are organized by category: priority, type, area, and status
-# Sync with: gh workflow run labels.yml (or push to this file)
+# Repository labels. The Sync Labels workflow applies this file on push to main
+# and deletes any label not listed here, so keep every label that automation
+# applies: release-please, Dependabot, the issue forms and the Dot bot.
 
-# === PRIORITY LABELS ===
+# Priority
 - name: "priority: critical"
   color: "b60205"
   description: "P0 - Critical/blocking issue requiring immediate attention"
-  
 - name: "priority: high"
   color: "d93f0b"
   description: "P1 - High priority, should be addressed soon"
-  
 - name: "priority: medium"
   color: "fbca04"
   description: "P2 - Normal priority, standard backlog item"
-  
 - name: "priority: low"
   color: "0e8a16"
   description: "P3 - Low priority, nice to have"
-  
 - name: "priority: needs-triage"
   color: "bfd4f2"
   description: "Needs initial assessment and priority assignment"
 
-# === TYPE LABELS ===
+# Type
 - name: "type: bug"
   color: "d73a4a"
   description: "Something isn't working as expected"
-  
 - name: "type: feature"
   color: "5319e7"
   description: "New feature or enhancement request"
-  
 - name: "type: chore"
   color: "cfd3d7"
   description: "Maintenance, refactoring, or non-user-facing changes"
-  
 - name: "type: documentation"
   color: "0075ca"
   description: "Improvements or additions to documentation"
-  
 - name: "type: security"
   color: "b60205"
   description: "Security-related issue or vulnerability"
-  
 - name: "type: performance"
   color: "1d76db"
   description: "Performance improvement or optimization"
 
-# === AREA LABELS ===
+# Area
 - name: "area: cli"
   color: "fbca04"
-  description: "CLI commands and argument parsing"
-  
+  description: "impartus-cli commands and argument parsing"
+- name: "area: core"
+  color: "fbca04"
+  description: "impartus-core: client, library, watch, streaming and player"
+- name: "area: gui"
+  color: "fbca04"
+  description: "Rune desktop GUI (gui/)"
 - name: "area: api"
   color: "fbca04"
-  description: "HTTP API server and endpoints"
-  
+  description: "Loopback HTTP API (impartus serve)"
 - name: "area: downloader"
   color: "fbca04"
   description: "Download pipeline, chunk handling, ffmpeg"
-  
 - name: "area: config"
   color: "fbca04"
   description: "Configuration parsing and validation"
-  
 - name: "area: ci-cd"
   color: "fbca04"
   description: "GitHub Actions, workflows, automation"
-  
 - name: "area: tests"
   color: "fbca04"
   description: "Test coverage, test infrastructure"
-  
 - name: "area: docs"
   color: "fbca04"
   description: "Documentation and README"
 
-# === STATUS LABELS ===
+# Status
 - name: "status: blocked"
   color: "b60205"
   description: "Blocked by another issue or external dependency"
-  
 - name: "status: in-progress"
   color: "0e8a16"
   description: "Currently being worked on"
-  
 - name: "status: needs-info"
   color: "fbca04"
   description: "Needs more information from reporter"
-  
 - name: "status: wontfix"
   color: "cfd3d7"
   description: "Will not be fixed (document reason in issue)"
-  
 - name: "status: duplicate"
   color: "cfd3d7"
   description: "Duplicate of another issue"
 
-# === SPECIAL LABELS ===
+# Community
 - name: "good first issue"
   color: "7057ff"
   description: "Good for newcomers - clear scope and guidance"
-  
 - name: "help wanted"
   color: "008672"
   description: "Extra attention needed, community help welcome"
-  
+
+# Automation
 - name: "dependencies"
   color: "0366d6"
   description: "Pull requests that update a dependency file"
+- name: "rust"
+  color: "dea584"
+  description: "Cargo dependency updates"
+- name: "docker"
+  color: "2496ed"
+  description: "Docker image dependency updates"
+- name: "github-actions"
+  color: "2088ff"
+  description: "GitHub Actions dependency updates"
+- name: "autorelease: pending"
+  color: "ededed"
+  description: "release-please: release PR not yet tagged"
+- name: "autorelease: tagged"
+  color: "ededed"
+  description: "release-please: release PR tagged"
+- name: "dot-finding"
+  color: "5319e7"
+  description: "Filed by rabesss-dot[bot] from a background round"

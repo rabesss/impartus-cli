@@ -64,9 +64,17 @@ class DockerfileTest(unittest.TestCase):
 
     def test_dockerignore_keeps_secrets_and_build_output_out(self):
         ignored = read(".dockerignore").split()
-        for entry in ("config.json", ".token", "target", ".git"):
+        for entry in (".git", "target", "**/config.json", "**/.token", "**/.env", "**/*.db"):
             with self.subTest(entry=entry):
                 self.assertIn(entry, ignored)
+
+    def test_dockerignore_names_only_current_paths(self):
+        entries = [
+            line for line in read(".dockerignore").splitlines()
+            if line and not line.startswith("#")
+        ]
+        literal = {e for e in entries if not re.search(r"[*?\[!]", e)}
+        self.assertLessEqual(literal, {".git", "target", "gui/target", "downloads", "temp"})
 
 
 class ContainerSmokeTest(unittest.TestCase):
@@ -89,6 +97,15 @@ class ContainerSmokeTest(unittest.TestCase):
         ):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, self.script)
+
+    def test_cites_the_rust_functions_it_mirrors(self):
+        downloader = read("crates/impartus-core/src/downloader.rs")
+        self.assertIn("crates/impartus-core/src/downloader.rs", self.script)
+        steps = re.findall(r'echo "--> ([a-z_]+):', self.script)
+        self.assertGreaterEqual(len(steps), 3)
+        for name in steps:
+            with self.subTest(function=name):
+                self.assertRegex(downloader, rf"\bfn {name}\(")
 
     def test_runs_ffprobe_without_a_pipe(self):
         self.assertNotRegex(self.script, r"ffprobe[^\n]*\|")

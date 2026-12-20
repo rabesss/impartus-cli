@@ -80,6 +80,18 @@ class GitignoreTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(self.check_ignore(path))
 
+    def test_literal_reincludes_name_existing_paths(self):
+        tracked = set(tracked_files())
+        for line in read(".gitignore").splitlines():
+            if not line.startswith("!/") or re.search(r"[*?\[]", line):
+                continue
+            path = line[2:].rstrip("/")
+            with self.subTest(entry=line):
+                self.assertTrue(
+                    path in tracked or (ROOT / path).is_dir(),
+                    f".gitignore re-includes {path}, which the repository does not have",
+                )
+
     def test_every_tracked_file_is_allowlisted(self):
         result = git("ls-files", "-ci", "--exclude-standard")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -137,6 +149,17 @@ class ConfigDocsTest(unittest.TestCase):
         for key in keys:
             with self.subTest(field=key):
                 self.assertIn(f"`{key}`", readme)
+
+    def test_sample_config_omits_fields_the_code_ignores(self):
+        sample = json.loads(read("sample.config.json"))
+        rows = {
+            line.split("`")[1]: line
+            for line in read("README.md").splitlines()
+            if line.startswith("| `")
+        }
+        for key in sample:
+            with self.subTest(field=key):
+                self.assertNotIn("Not used yet", rows.get(key, ""))
 
     def test_readme_marks_config_fields_the_code_ignores(self):
         config = read("crates/impartus-core/src/config.rs")

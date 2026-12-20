@@ -9,21 +9,15 @@
   "downloadLocation": "./downloads",
   "tokenCachePath": ".token",
   "tempDirLocation": "./temp",
-  "slides": false,
   "audioOnly": false,
   "audioFormat": "mp3",
   "skipNoAudio": false,
-  "numWorkers": 5,
   "rateLimit": 100,
   "apiRateLimit": 2,
-  "enablePipeline": true,
   "downloadWorkersPerLecture": 12,
-  "decryptWorkersPerLecture": 4,
   "httpTimeout": "10m",
   "retryBudget": "3m",
   "enableJitter": true,
-  "listenAddr": "127.0.0.1",
-  "allowRemoteAccess": false,
   "watch": {
     "enabled": false,
     "pollInterval": "5m",
@@ -33,12 +27,5 @@
     "views": "left",
     "audioFormat": "mp3",
     "targets": []
-  },
-  "progressTracking": {
-    "enabled": false,
-    "showSpeed": false,
-    "showETA": false,
-    "updateInterval": "2s",
-    "speedWindowSize": 10
   }
 }
