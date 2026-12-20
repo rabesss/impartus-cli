@@ -20,10 +20,10 @@ help:
 	@echo "  security       gitleaks, cargo-audit, cargo-deny and trivy, when installed"
 
 build:
-	$(CARGO) build --locked -p impartus-cli
+	$(CARGO) build --locked -p impartus-cli --features server
 
 build-release:
-	$(CARGO) build --release --locked -p impartus-cli
+	$(CARGO) build --release --locked -p impartus-cli --features server
 
 build-gui:
 	cd gui && $(CARGO) build --release --locked
@@ -65,7 +65,7 @@ run-api: build
 	./target/debug/impartus serve --port 8080
 
 install:
-	$(CARGO) install --locked --path crates/impartus-cli
+	$(CARGO) install --locked --path crates/impartus-cli --features server
 
 clean:
 	$(CARGO) clean

@@ -101,6 +101,13 @@ class CargoInvocationTest(unittest.TestCase):
                 with self.subTest(source=source, command=command):
                     self.assertIn("--locked", command)
 
+    def test_cli_builds_include_the_server_feature(self):
+        for source in self.SOURCES:
+            for command in cargo_commands(commands_in(source)):
+                if re.search(r"\b(build|install)\b.*(-p impartus-cli|crates/impartus-cli)", command):
+                    with self.subTest(source=source, command=command):
+                        self.assertIn("--features server", command)
+
     def test_cargo_install_pins_a_version(self):
         for source in self.SOURCES[:3]:
             for command in cargo_commands(commands_in(source)):
@@ -111,7 +118,7 @@ class CargoInvocationTest(unittest.TestCase):
 
 class ToolchainPinTest(unittest.TestCase):
     def test_every_cargo_job_installs_the_pinned_toolchain(self):
-        for name in ("ci.yml", "release.yml"):
+        for name in ("ci.yml", "release.yml", "security.yml"):
             wf = workflow(name)
             for job_id, job in wf["jobs"].items():
                 text = run_text(job)
@@ -125,6 +132,8 @@ class ToolchainPinTest(unittest.TestCase):
     def test_release_and_ci_pin_the_same_toolchain(self):
         release = workflow("release.yml")["jobs"]["build-release"]["env"]["RUST_TOOLCHAIN"]
         self.assertEqual(str(release), rust_toolchain())
+        security = workflow("security.yml")["env"]["RUST_TOOLCHAIN"]
+        self.assertEqual(str(security), rust_toolchain())
 
     def test_toolchain_is_an_exact_version(self):
         self.assertRegex(rust_toolchain(), r"^\d+\.\d+\.\d+$")

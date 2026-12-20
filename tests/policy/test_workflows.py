@@ -81,6 +81,7 @@ class CheckoutCredentialsTest(unittest.TestCase):
     def test_build_and_scan_checkouts_drop_credentials(self):
         jobs = list(workflow("ci.yml")["jobs"].items()) + list(workflow("security.yml")["jobs"].items())
         jobs.append(("build-release", workflow("release.yml")["jobs"]["build-release"]))
+        jobs += list(workflow("packages.yml")["jobs"].items())
         for job_id, job in jobs:
             for step in checkout_steps(job):
                 with self.subTest(job=job_id):
