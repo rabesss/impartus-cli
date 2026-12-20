@@ -171,6 +171,16 @@ impl ImpartusClient {
         Ok(())
     }
 
+    /// Commit a login performed without a cache path, after the caller accepts
+    /// the session. The session value never needs to leave the client.
+    pub async fn save_cached_login(&self, path: &Path) -> Result<()> {
+        let token = self.require_token().await?;
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || write_token_cache(&path, &token))
+            .await
+            .map_err(|e| Error::Http(e.to_string()))?
+    }
+
     async fn validate_token(&self, token: &SecretString) -> Result<bool> {
         let url = self.endpoint("user/profile")?;
         let resp = self

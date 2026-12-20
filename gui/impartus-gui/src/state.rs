@@ -76,6 +76,7 @@ impl ActiveStream {
 struct PendingAuth {
     attempt_id: u64,
     prior_mode: ConnectionMode,
+    remember_config: bool,
 }
 
 fn same_account(a: &Config, b: &Config) -> bool {
@@ -112,6 +113,8 @@ pub struct AppState {
     pub library_only: bool,
     pub loading_lectures_for: Option<(i64, i64)>,
     catalog_epoch: u64,
+    refresh_seq: u64,
+    pending_refresh: Option<u64>,
 
     pub library_manifests: Vec<Manifest>,
     pub manifests_by_ttid: HashMap<i64, Vec<Manifest>>,
@@ -168,6 +171,8 @@ impl AppState {
             library_only: false,
             loading_lectures_for: None,
             catalog_epoch: 0,
+            refresh_seq: 0,
+            pending_refresh: None,
             library_manifests: Vec::new(),
             manifests_by_ttid: HashMap::new(),
             progress_by_ttid: BTreeMap::new(),
@@ -205,6 +210,8 @@ impl AppState {
         self.error_banner = None;
         self.auth_in_flight = false;
         self.pending_auth = None;
+        self.pending_refresh = None;
+        self.loading_lectures_for = None;
         self.invalidate_pending_stream();
         self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
         self.status_banner =
@@ -360,28 +367,37 @@ impl AppState {
         self.dark_override = Some(!self.is_dark(system_dark));
     }
 
+    fn matches_course(course: &Course, query: &str) -> bool {
+        query.is_empty()
+            || course.subject_name.to_ascii_lowercase().contains(query)
+            || course.professor_name.to_ascii_lowercase().contains(query)
+            || course.session_name.to_ascii_lowercase().contains(query)
+    }
+
+    fn matches_lecture(&self, lecture: &Lecture, query: &str, course_matches: bool) -> bool {
+        (!self.library_only || self.manifests_by_ttid.contains_key(&lecture.ttid))
+            && (course_matches
+                || lecture.topic.to_ascii_lowercase().contains(query)
+                || lecture.professor_name.to_ascii_lowercase().contains(query)
+                || format!("#{}", lecture.seq_no).contains(query))
+    }
+
     pub fn filtered_courses(&self) -> Vec<(usize, &Course)> {
         let q = self.search_input.text.trim().to_ascii_lowercase();
         self.courses
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                if q.is_empty() {
-                    return true;
-                }
-                if c.subject_name.to_ascii_lowercase().contains(&q)
-                    || c.professor_name.to_ascii_lowercase().contains(&q)
-                    || c.session_name.to_ascii_lowercase().contains(&q)
-                {
-                    return true;
-                }
-                self.lectures_by_scope
-                    .get(&(c.subject_id, c.session_id))
-                    .map(|lecs| {
-                        lecs.iter()
-                            .any(|l| l.topic.to_ascii_lowercase().contains(&q))
-                    })
-                    .unwrap_or(false)
+                let matches = Self::matches_course(c, &q);
+                let Some(lectures) = self.lectures_by_scope.get(&(c.subject_id, c.session_id))
+                else {
+                    // Unloaded courses must remain selectable to fetch their lectures.
+                    return matches;
+                };
+                (matches && !self.library_only)
+                    || lectures
+                        .iter()
+                        .any(|l| self.matches_lecture(l, &q, matches))
             })
             .collect()
     }
@@ -401,21 +417,9 @@ impl AppState {
             return Vec::new();
         };
         let q = self.search_input.text.trim().to_ascii_lowercase();
-        let course_matches = !q.is_empty()
-            && (course.subject_name.to_ascii_lowercase().contains(&q)
-                || course.professor_name.to_ascii_lowercase().contains(&q));
+        let course_matches = Self::matches_course(course, &q);
         all.iter()
-            .filter(|l| {
-                if self.library_only && !self.manifests_by_ttid.contains_key(&l.ttid) {
-                    return false;
-                }
-                if q.is_empty() || course_matches {
-                    return true;
-                }
-                l.topic.to_ascii_lowercase().contains(&q)
-                    || l.professor_name.to_ascii_lowercase().contains(&q)
-                    || format!("#{}", l.seq_no).contains(&q)
-            })
+            .filter(|l| self.matches_lecture(l, &q, course_matches))
             .collect()
     }
 
@@ -440,12 +444,43 @@ impl AppState {
         }
     }
 
+    fn begin_refresh(&mut self) -> u64 {
+        self.refresh_seq = self.refresh_seq.wrapping_add(1);
+        self.pending_refresh = Some(self.refresh_seq);
+        self.status_banner = Some("Refreshing courses…".into());
+        self.error_banner = None;
+        self.refresh_seq
+    }
+
+    fn cancel_refresh(&mut self) {
+        if self.pending_refresh.take().is_some()
+            && self.status_banner.as_deref() == Some("Refreshing courses…")
+        {
+            self.status_banner = None;
+        }
+    }
+
     pub fn refresh_catalog(&mut self) {
-        if let (Some(client), Some(cfg)) = (self.client.clone(), self.config.clone()) {
-            self.status_banner = Some("Refreshing courses…".into());
-            self.lectures_by_scope.clear();
-            self.loading_lectures_for = None;
-            self.bridge.refresh_courses(client, cfg);
+        if self.mode == ConnectionMode::Live
+            && self.pending_auth.is_none()
+            && let (Some(client), Some(cfg)) = (self.client.clone(), self.config.clone())
+        {
+            // The visible catalog, current lecture fetches and their epoch are valid
+            // until a newer catalog has actually been accepted.
+            let generation = self.begin_refresh();
+            self.bridge.refresh_courses(generation, client, cfg);
+        }
+    }
+
+    pub fn close_auth_modal(&mut self) {
+        // Closing the dialog withdraws the pending attempt, including its save.
+        self.show_auth_modal = false;
+        if let Some(pending) = self.pending_auth.take() {
+            self.auth_in_flight = false;
+            self.mode = match pending.prior_mode {
+                ConnectionMode::Live | ConnectionMode::Demo => pending.prior_mode,
+                _ => ConnectionMode::NeedsAuth,
+            };
         }
     }
 
@@ -459,11 +494,13 @@ impl AppState {
             self.auth_error = Some("Enter both email/username and password".into());
             return;
         }
+        self.cancel_refresh();
         self.auth_attempt_seq = self.auth_attempt_seq.wrapping_add(1);
         let attempt_id = self.auth_attempt_seq;
         self.pending_auth = Some(PendingAuth {
             attempt_id,
             prior_mode: self.mode,
+            remember_config: self.remember_config,
         });
         self.auth_in_flight = true;
         // Keep a working Live or Demo session visible while the explicit attempt runs;
@@ -473,13 +510,8 @@ impl AppState {
         }
         self.auth_error = None;
         self.error_banner = None;
-        self.bridge.sign_in(
-            attempt_id,
-            self.base_url_input.text.clone(),
-            user,
-            pass,
-            self.remember_config,
-        );
+        self.bridge
+            .sign_in(attempt_id, self.base_url_input.text.clone(), user, pass);
     }
 
     pub fn start_lecture(&mut self, lecture: Lecture) {
@@ -1066,6 +1098,7 @@ impl AppState {
                 base_url,
                 username,
                 has_credentials,
+                config_error,
                 progress,
                 library_manifests,
             } => {
@@ -1086,7 +1119,15 @@ impl AppState {
                     } else {
                         self.mode = ConnectionMode::NeedsAuth;
                         self.show_auth_modal = true;
+                        self.auth_error = config_error;
                     }
+                }
+            }
+            BackendEvent::SignInSaved { attempt_id, result } => {
+                if attempt_id == self.auth_attempt_seq
+                    && let Err(message) = result
+                {
+                    self.error_banner = Some(format!("Signed in. {message}"));
                 }
             }
             BackendEvent::Authenticated {
@@ -1095,37 +1136,45 @@ impl AppState {
                 client,
                 courses,
             } => {
-                if let AuthRequest::SignIn(attempt_id) = request {
-                    let matches_pending = self
-                        .pending_auth
-                        .as_ref()
-                        .is_some_and(|pending| pending.attempt_id == attempt_id);
-                    if !matches_pending {
-                        return;
+                match request {
+                    AuthRequest::SignIn(attempt_id) => {
+                        let Some(pending) =
+                            self.pending_auth.filter(|p| p.attempt_id == attempt_id)
+                        else {
+                            return;
+                        };
+                        self.pending_auth = None;
+                        self.auth_in_flight = false;
+                        if pending.remember_config {
+                            self.bridge.remember_sign_in(
+                                attempt_id,
+                                (*config).clone(),
+                                client.clone(),
+                            );
+                        }
                     }
-                    self.pending_auth = None;
-                    self.auth_in_flight = false;
-                } else if self.pending_auth.is_some() {
-                    // Boot/refresh results must not race an explicit sign-in attempt.
-                    return;
-                }
-                let accepted = match request {
                     AuthRequest::Boot => {
-                        self.client.is_none()
-                            && !matches!(self.mode, ConnectionMode::Live | ConnectionMode::Demo)
+                        if self.auth_attempt_seq != 0
+                            || self.client.is_some()
+                            || matches!(self.mode, ConnectionMode::Live | ConnectionMode::Demo)
+                        {
+                            return;
+                        }
                     }
-                    AuthRequest::Refresh => {
-                        self.mode == ConnectionMode::Live
-                            && self.client.is_some()
-                            && self
+                    AuthRequest::Refresh(generation) => {
+                        if self.pending_refresh != Some(generation)
+                            || self.pending_auth.is_some()
+                            || self.mode != ConnectionMode::Live
+                            || self
                                 .config
                                 .as_ref()
-                                .is_none_or(|current| same_account(current, &config))
+                                .is_none_or(|current| !same_account(current, &config))
+                        {
+                            return;
+                        }
+                        self.cancel_refresh();
+                        self.lectures_by_scope.clear();
                     }
-                    AuthRequest::SignIn(_) => true,
-                };
-                if !accepted {
-                    return;
                 }
                 let was_live = self.mode == ConnectionMode::Live && self.client.is_some();
                 let account_changed = self
@@ -1186,7 +1235,8 @@ impl AppState {
                 }
                 match request {
                     AuthRequest::Boot => {
-                        if self.client.is_some()
+                        if self.auth_attempt_seq != 0
+                            || self.client.is_some()
                             || matches!(self.mode, ConnectionMode::Live | ConnectionMode::Demo)
                         {
                             return;
@@ -1196,8 +1246,11 @@ impl AppState {
                         self.auth_error = Some(error);
                         self.status_banner = None;
                     }
-                    AuthRequest::Refresh => {
-                        if self.mode == ConnectionMode::Live {
+                    AuthRequest::Refresh(generation) => {
+                        if self.mode == ConnectionMode::Live
+                            && self.pending_refresh == Some(generation)
+                        {
+                            self.cancel_refresh();
                             self.error_banner = Some(format!("Failed to refresh courses: {error}"));
                         }
                     }
@@ -1310,7 +1363,7 @@ impl AppState {
     pub fn handle_key(&mut self, event: &KeyEvent) -> bool {
         if self.show_auth_modal {
             if matches!(event.key, Key::Escape) {
-                self.show_auth_modal = false;
+                self.close_auth_modal();
                 return true;
             }
             return false;
@@ -1375,7 +1428,7 @@ mod tests {
 
     fn account_config(username: &str) -> Config {
         Config {
-            base_url: "https://a.impartus.com/api".into(),
+            base_url: "https://example.invalid/api".into(),
             username: username.into(),
             password: SecretString::from("secret".to_string()),
             ..Config::default()
@@ -1400,6 +1453,179 @@ mod tests {
             last_quality: "720".into(),
             updated_at: updated_at.into(),
         }
+    }
+
+    fn next_response(st: &mut AppState) {
+        let ev = st.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        st.apply_backend_event(ev);
+    }
+
+    #[test]
+    fn remembered_sign_in_requires_an_accepted_catalog_and_reports_failed_saves() {
+        use std::fs;
+
+        let io = tokio::runtime::Runtime::new().unwrap();
+        let (host, server) = crate::backend::tests::sign_in_server(&io, Default::default());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let cache = dir.path().join("session");
+        let saved = Config {
+            base_url: format!("{host}/api"),
+            token_cache_path: cache.clone(),
+            num_workers: 7,
+            ..account_config("alice")
+        };
+        saved.save(&path).unwrap();
+        fs::write(&cache, "cached-alice").unwrap();
+        let previous = fs::read(&path).unwrap();
+        let unchanged = || {
+            assert_eq!(fs::read(&path).unwrap(), previous);
+            assert_eq!(fs::read_to_string(&cache).unwrap(), "cached-alice");
+        };
+
+        let mut st = AppState::new(false, Some(path.clone()));
+        st.username_input = TextEdit::new("bob");
+        st.password_input = TextEdit::new("fixture");
+        st.base_url_input = TextEdit::new(&format!("{host}/failure"));
+        fs::write(&path, "{").unwrap();
+        st.submit_sign_in();
+        next_response(&mut st);
+        assert!(st.auth_error.as_deref().unwrap().contains("Cannot load"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+        fs::write(&path, &previous).unwrap();
+        st.submit_sign_in();
+        next_response(&mut st);
+        assert!(st.auth_error.is_some());
+        unchanged();
+
+        st.base_url_input = TextEdit::new(&format!("{host}/empty"));
+        st.submit_sign_in();
+        let closed = st.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        st.close_auth_modal();
+        st.apply_backend_event(closed);
+        assert_eq!(st.mode, ConnectionMode::NeedsAuth);
+        unchanged();
+
+        st.submit_sign_in();
+        let stale = st.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        st.enter_demo_mode();
+        st.apply_backend_event(stale);
+        assert_eq!(st.mode, ConnectionMode::Demo);
+        unchanged();
+
+        st.remember_config = false;
+        st.submit_sign_in();
+        next_response(&mut st);
+        assert_eq!(st.mode, ConnectionMode::Live);
+        unchanged();
+
+        st.remember_config = true;
+        st.submit_sign_in();
+        let accepted = st.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        unchanged();
+        fs::write(&path, "{").unwrap(); // bad edit during sign-in
+        st.apply_backend_event(accepted);
+        next_response(&mut st);
+        assert_eq!(st.mode, ConnectionMode::Live);
+        assert!(
+            st.error_banner
+                .as_deref()
+                .unwrap()
+                .contains("Config not saved")
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "cached-alice");
+
+        fs::write(&path, &previous).unwrap();
+        st.submit_sign_in();
+        st.remember_config = false; // honor the choice made at submission
+        next_response(&mut st);
+        next_response(&mut st);
+        assert!(st.error_banner.is_none());
+        let loaded = Config::load(Some(&path)).unwrap();
+        assert_eq!(loaded.username, "bob");
+        assert_eq!(loaded.num_workers, 7);
+        assert_eq!(fs::read_to_string(&cache).unwrap(), "fresh-bob");
+
+        fs::remove_file(&cache).unwrap();
+        fs::create_dir(&cache).unwrap();
+        st.remember_config = true;
+        st.submit_sign_in();
+        next_response(&mut st);
+        next_response(&mut st);
+        assert!(
+            st.error_banner
+                .as_deref()
+                .unwrap()
+                .contains("could not be updated")
+        );
+        assert_eq!(st.mode, ConnectionMode::Live);
+        server.abort();
+    }
+
+    #[test]
+    fn refresh_failure_keeps_catalog_and_only_the_latest_generation_can_finish() {
+        let mut st = live_state("alice");
+        let epoch = st.catalog_epoch;
+        let success = |generation| BackendEvent::Authenticated {
+            request: AuthRequest::Refresh(generation),
+            config: Box::new(account_config("alice")),
+            client: ImpartusClient::from_config(&account_config("alice")).unwrap(),
+            courses: Vec::new(),
+        };
+        // The synthetic client has no session, so fetch fails before any HTTP I/O.
+        st.refresh_catalog();
+        assert_eq!(st.visible_lectures().len(), 3);
+        next_response(&mut st);
+        assert!(st.error_banner.is_some());
+        assert!(st.status_banner.is_none());
+        assert_eq!(st.catalog_epoch, epoch);
+        assert_eq!(st.visible_lectures().len(), 3);
+
+        let old = st.begin_refresh();
+        let current = st.begin_refresh();
+        st.apply_backend_event(success(old));
+        assert_eq!(st.visible_lectures().len(), 3);
+        assert_eq!(st.pending_refresh, Some(current));
+        st.apply_backend_event(BackendEvent::AuthFailed {
+            request: AuthRequest::Refresh(old),
+            error: "stale".into(),
+        });
+        assert!(st.error_banner.is_none());
+        assert_eq!(st.pending_refresh, Some(current));
+        st.apply_backend_event(success(current));
+        assert!(st.courses.is_empty());
+        assert!(st.lectures_by_scope.is_empty());
+        assert!(st.pending_refresh.is_none());
+        let status = st.status_banner.clone();
+        st.apply_backend_event(BackendEvent::AuthFailed {
+            request: AuthRequest::Refresh(old),
+            error: "late".into(),
+        });
+        assert_eq!(st.status_banner, status);
+        assert!(st.error_banner.is_none());
+    }
+
+    #[test]
+    fn search_matches_sessions_lecturers_and_sequence_numbers_in_both_lists() {
+        let mut st = AppState::demo_catalog();
+        st.lectures_by_scope.get_mut(&(101, 2026)).unwrap()[0].professor_name =
+            "Guest Teacher".into();
+        for (query, count) in [
+            (" Fall 2026 ", 3),
+            ("GUEST", 1),
+            ("#3", 1),
+            ("epoll", 1),
+            ("", 3),
+        ] {
+            st.search_input = TextEdit::new(query);
+            assert_eq!(st.visible_lectures().len(), count, "{query}");
+            assert!(st.filtered_courses().iter().any(|(idx, _)| *idx == 0));
+        }
+        st.library_only = true;
+        st.search_input = TextEdit::new("epoll");
+        assert!(st.filtered_courses().is_empty());
+        assert!(st.visible_lectures().is_empty());
     }
 
     #[test]
@@ -1445,6 +1671,7 @@ mod tests {
         st.pending_auth = Some(PendingAuth {
             attempt_id: 5,
             prior_mode: ConnectionMode::Live,
+            remember_config: false,
         });
         st.auth_in_flight = true;
 
@@ -1498,6 +1725,7 @@ mod tests {
         st.pending_auth = Some(PendingAuth {
             attempt_id: 9,
             prior_mode: ConnectionMode::Live,
+            remember_config: false,
         });
         st.auth_in_flight = true;
 

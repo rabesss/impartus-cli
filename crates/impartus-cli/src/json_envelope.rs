@@ -1,6 +1,7 @@
 //! Deterministic `--json` envelope schemas and global `--json` flag stripping
 //! matching `internal/cli/cli_json.go`.
 
+use clap::CommandFactory;
 use impartus_core::events::scrub_text;
 use serde::Serialize;
 use serde_json::Value;
@@ -79,36 +80,32 @@ impl JsonEnvelope<Value> {
     }
 }
 
-/// Returns `true` if `flag` consumes the next argument token (matching `cli_json.go`).
-pub fn flag_takes_value(flag: &str) -> bool {
-    matches!(
-        flag,
-        "-s" | "--subject"
-            | "-S"
-            | "--session"
-            | "--ttid"
-            | "--start"
-            | "--end"
-            | "--quality"
-            | "--views"
-            | "--format"
-            | "-o"
-            | "--output"
-            | "-l"
-            | "--lecture"
-            | "--mpv-mode"
-            | "--interval"
-            | "--port"
-            | "--library-path"
-            | "--config-path"
-            | "--token-path"
-            | "--state-dir"
-    )
+/// Only options recognized by the selected command can consume a following
+/// token. Query clap's own definitions, including nested library commands.
+pub(crate) fn flag_takes_value(root: &clap::Command, prefix: &[String], flag: &str) -> bool {
+    let Some(name) = flag.strip_prefix('-') else {
+        return false;
+    };
+    let mut command = root;
+    for token in prefix {
+        let Some(next) = command.find_subcommand(token) else {
+            break;
+        };
+        command = next;
+    }
+    command.get_arguments().any(|arg| {
+        arg.get_action().takes_values()
+            && match name.strip_prefix('-') {
+                Some(long) => arg.get_long() == Some(long),
+                None => name.len() == 1 && arg.get_short() == name.chars().next(),
+            }
+    })
 }
 
 /// Extracts `--json` anywhere before `--` while preserving value arguments for
 /// flags that consume a following token.
 pub fn strip_global_json_flag(args: &[String]) -> (Vec<String>, bool) {
+    let root = crate::Cli::command();
     let mut out = Vec::with_capacity(args.len());
     let mut json_mode = false;
     let mut i = 0;
@@ -123,8 +120,9 @@ pub fn strip_global_json_flag(args: &[String]) -> (Vec<String>, bool) {
             i += 1;
             continue;
         }
+        let consumes_next = flag_takes_value(&root, &out, arg);
         out.push(arg.clone());
-        if flag_takes_value(arg) && i + 1 < args.len() {
+        if consumes_next && i + 1 < args.len() {
             out.push(args[i + 1].clone());
             i += 2;
             continue;

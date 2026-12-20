@@ -291,7 +291,7 @@ fn sidebar(s: &AppState, k: &Kit) -> El {
     } else {
         for (idx, course) in filtered {
             let selected = idx == s.selected_course;
-            let key = format!("course-{}", course.subject_id);
+            let key = format!("course-{}-{}", course.subject_id, course.session_id);
             let count_str = format!("{}", course.video_count);
             let row_card = el()
                 .key(&key)
@@ -774,22 +774,21 @@ fn lecture_drawer(s: &AppState, k: &Kit) -> El {
             stick_bottom: false,
         });
 
-    if let Some((loading_subject, loading_session)) = s.loading_lectures_for
-        && s.active_course().map(|c| (c.subject_id, c.session_id))
-            == Some((loading_subject, loading_session))
-        && lectures.is_empty()
-    {
-        list = list.child(
-            el().px(12.0).py(16.0).child(
-                text("Loading lectures…")
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted),
-            ),
-        );
-    }
-
-    if lectures.is_empty() && s.loading_lectures_for.is_none() {
-        let msg = if s.library_only {
+    if lectures.is_empty() {
+        let loading = s
+            .active_course()
+            .is_some_and(|c| s.loading_lectures_for == Some((c.subject_id, c.session_id)));
+        let msg = if loading {
+            "Loading lectures…"
+        } else if !s.search_input.text.trim().is_empty() {
+            let matches = s.filtered_courses();
+            if !matches.is_empty() && !matches.iter().any(|(index, _)| *index == s.selected_course)
+            {
+                "Select a matching course to see its lectures"
+            } else {
+                "No matching lectures"
+            }
+        } else if s.library_only {
             "No downloaded lectures in this course yet"
         } else {
             "No lectures to display"
@@ -1031,7 +1030,7 @@ fn push_auth_dialog(s: &AppState, k: &Kit, dark: bool, overlays: &mut Vec<El>) {
     let close_btn = Button::new("Close")
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Regular)
-        .on_press(|st: &mut AppState| st.show_auth_modal = false)
+        .on_press(|st: &mut AppState| st.close_auth_modal())
         .build(k)
         .key("auth-close-btn");
 

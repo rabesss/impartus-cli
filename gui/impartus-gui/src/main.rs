@@ -170,6 +170,36 @@ mod tests {
     }
 
     #[test]
+    fn session_rows_are_independently_selectable_and_search_filters_the_drawer() {
+        let mut st = AppState::demo_catalog();
+        let mut earlier = st.courses[0].clone();
+        earlier.session_id = 2025;
+        earlier.session_name = "Fall 2025".into();
+        st.courses.push(earlier);
+        let mut rt = Runtime::new(st, ui::view, (1280.0, 820.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.click("course-101-2025");
+        assert_eq!(rt.state.active_course().unwrap().session_id, 2025);
+        assert!(rt.state.visible_lectures().is_empty());
+        rt.click("course-101-2026");
+        assert_eq!(rt.state.visible_lectures().len(), 3);
+        rt.click("search-input");
+        rt.paste("epoll");
+        rt.frame(0.0);
+        assert_eq!(rt.state.filtered_courses().len(), 1);
+        assert_eq!(rt.state.visible_lectures()[0].ttid, 9002);
+        for _ in 0..5 {
+            rt.key(KeyEvent {
+                key: Key::Backspace,
+                mods: Mods::default(),
+            });
+        }
+        rt.frame(0.0);
+        assert_eq!(rt.state.filtered_courses().len(), 4);
+        assert_eq!(rt.state.visible_lectures().len(), 3);
+    }
+
+    #[test]
     fn auth_modal_renders_headless_when_no_credentials() {
         let mut st = AppState::new(false, None);
         st.mode = ConnectionMode::NeedsAuth;

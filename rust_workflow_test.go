@@ -24,11 +24,12 @@ type rustWorkflow struct {
 	} `yaml:"on"`
 	Jobs map[string]struct {
 		Steps []struct {
-			ID   string         `yaml:"id"`
-			With map[string]any `yaml:"with"`
-			Uses string         `yaml:"uses"`
-			Run  string         `yaml:"run"`
-			If   string         `yaml:"if"`
+			ID         string         `yaml:"id"`
+			With       map[string]any `yaml:"with"`
+			Uses       string         `yaml:"uses"`
+			Run        string         `yaml:"run"`
+			If         string         `yaml:"if"`
+			WorkingDir string         `yaml:"working-directory"`
 		} `yaml:"steps"`
 	} `yaml:"jobs"`
 }
@@ -87,37 +88,55 @@ func TestRustWorkflowRunsLockedChecks(t *testing.T) {
 	_, wf := readRustWorkflow(t)
 
 	const workspaceGuard = "steps.workspace.outputs.present == 'true'"
-	guards := map[string]string{}
-	detectsWorkspace := false
-	for _, job := range wf.Jobs {
-		for _, step := range job.Steps {
-			if step.ID == "workspace" && strings.Contains(step.Run, "Cargo.toml") {
-				detectsWorkspace = true
-			}
-			if step.Run != "" {
-				guards[strings.TrimSpace(step.Run)] = step.If
-			}
-		}
-	}
-	if !detectsWorkspace {
-		t.Error("Rust workflow needs a step with id \"workspace\" that detects Cargo.toml")
-	}
-	required := []string{
+	checks := []string{
 		"cargo fmt --all --check",
 		"cargo clippy --all-targets --workspace --locked -- -D warnings",
 		"cargo test --workspace --locked",
-		"cargo clippy --all-targets --workspace --all-features --locked -- -D warnings",
-		"cargo test --workspace --all-features --locked",
 	}
-	for _, command := range required {
-		guard, ok := guards[command]
-		if !ok {
-			t.Errorf("Rust workflow does not run %q", command)
-			continue
-		}
-		if guard != workspaceGuard {
-			t.Errorf("%q must be guarded by %q, got %q", command, workspaceGuard, guard)
-		}
+	for _, target := range []struct {
+		job, manifest, dir string
+		required           []string
+	}{
+		{"check", "Cargo.toml", "", append(slices.Clone(checks),
+			"cargo clippy --all-targets --workspace --all-features --locked -- -D warnings",
+			"cargo test --workspace --all-features --locked",
+		)},
+		{"gui", "gui/Cargo.toml", "gui", checks},
+	} {
+		t.Run(target.job, func(t *testing.T) {
+			job, ok := wf.Jobs[target.job]
+			if !ok {
+				t.Fatalf("missing Rust job %q", target.job)
+			}
+			detected := false
+			ran := map[string]bool{}
+			for _, step := range job.Steps {
+				if step.ID == "workspace" && step.WorkingDir == "" && step.If == "" &&
+					strings.HasPrefix(strings.TrimSpace(step.Run), "if [ -f "+target.manifest+" ]; then") &&
+					strings.Contains(step.Run, `echo "present=true" >> "$GITHUB_OUTPUT"`) {
+					detected = true
+				}
+				command := strings.TrimSpace(step.Run)
+				if !slices.Contains(target.required, command) {
+					continue
+				}
+				if !detected {
+					t.Errorf("%q must follow a workspace detector for %s", command, target.manifest)
+				}
+				if step.If != workspaceGuard {
+					t.Errorf("%q must be guarded by %q, got %q", command, workspaceGuard, step.If)
+				}
+				if step.WorkingDir != target.dir {
+					t.Errorf("%q working-directory = %q, want %q", command, step.WorkingDir, target.dir)
+				}
+				ran[command] = true
+			}
+			for _, command := range target.required {
+				if !ran[command] {
+					t.Errorf("missing %q", command)
+				}
+			}
+		})
 	}
 }
 

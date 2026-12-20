@@ -1,5 +1,6 @@
 //! Static, terminal-width-independent help payloads matching `internal/cli/cli_help.go`.
 
+use clap::CommandFactory;
 use serde::Serialize;
 
 use crate::json_envelope::flag_takes_value;
@@ -263,6 +264,7 @@ pub fn resolve_help(args: &[String]) -> HelpResolution {
     }
 
     // Trailing `--help` / `-h` before `--` (ignoring values of value-taking flags)
+    let root = crate::Cli::command();
     let mut has_help = false;
     let mut i = 0;
     while i < args.len() {
@@ -274,7 +276,7 @@ pub fn resolve_help(args: &[String]) -> HelpResolution {
             has_help = true;
             break;
         }
-        if flag_takes_value(tok) && i + 1 < args.len() {
+        if flag_takes_value(&root, &args[..i], tok) && i + 1 < args.len() {
             i += 2;
             continue;
         }

@@ -22,7 +22,7 @@ use impartus_core::stream::{
 };
 use rune::Waker;
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, mpsc};
 use tokio::runtime::Runtime;
@@ -51,7 +51,7 @@ pub enum AuthRequest {
     /// Explicit sign-in submitted by the user, correlated by attempt id.
     SignIn(u64),
     /// Course-catalog refresh for the already-live session.
-    Refresh,
+    Refresh(u64),
 }
 
 pub enum BackendEvent {
@@ -60,6 +60,7 @@ pub enum BackendEvent {
         base_url: String,
         username: String,
         has_credentials: bool,
+        config_error: Option<String>,
         progress: BTreeMap<i64, StreamProgressEntry>,
         library_manifests: Vec<Manifest>,
     },
@@ -72,6 +73,10 @@ pub enum BackendEvent {
     AuthFailed {
         request: AuthRequest,
         error: String,
+    },
+    SignInSaved {
+        attempt_id: u64,
+        result: Result<(), String>,
     },
     LecturesLoaded {
         catalog_epoch: u64,
@@ -130,6 +135,67 @@ fn emit_shared(tx: &mpsc::Sender<BackendEvent>, waker: &Mutex<Option<Waker>>, ev
     }
 }
 
+/// Explicit paths may be new on first sign-in, but unreadable or invalid
+/// settings are not permission to replace the file with defaults.
+fn load_sign_in_config(path: &Path) -> Result<Config, String> {
+    let reason = || {
+        format!(
+            "Cannot load {}. Fix or move the file to reset your settings.",
+            path.display()
+        )
+    };
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Config::load_for_gui(Some(path)).map_err(|_| reason()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut cfg = Config::default();
+            cfg.apply_env_overrides().map_err(|_| reason())?;
+            cfg.apply_defaults();
+            cfg.validate_without_credentials().map_err(|_| reason())?;
+            Ok(cfg)
+        }
+        _ => Err(reason()),
+    }
+}
+
+struct SignInSave {
+    attempt_id: u64,
+    config: Config,
+    client: ImpartusClient,
+}
+
+async fn save_sign_in(path: PathBuf, cfg: Config, client: ImpartusClient) -> Result<(), String> {
+    let cache_path = tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+        // Recheck at commit time: the file may have changed during authentication.
+        let mut current = load_sign_in_config(&path).map_err(|_| {
+            format!(
+                "Config not saved: {} is unreadable or invalid.",
+                path.display()
+            )
+        })?;
+        if current.token_cache_path != cfg.token_cache_path {
+            return Err("Config not saved: the session cache path changed during sign-in.".into());
+        }
+        current.username = cfg.username;
+        current.password = cfg.password;
+        current.base_url = cfg.base_url;
+        current
+            .save(&path)
+            .map_err(|_| format!("Could not save config to {}.", path.display()))?;
+        if let Ok(cache) = current.token_cache_path.canonicalize()
+            && path.canonicalize().is_ok_and(|config| cache == config)
+        {
+            return Err("Config and session cache must use separate files.".into());
+        }
+        Ok(current.token_cache_path)
+    })
+    .await
+    .map_err(|_| "Could not save config.")??;
+    client
+        .save_cached_login(&cache_path)
+        .await
+        .map_err(|_| "Config saved, but the session cache could not be updated.".to_string())
+}
+
 /// Cloneable handle owned by the Rune UI state for spawning async backend work.
 #[derive(Clone)]
 pub struct BackendBridge {
@@ -137,7 +203,8 @@ pub struct BackendBridge {
     tx: mpsc::Sender<BackendEvent>,
     waker: Arc<Mutex<Option<Waker>>>,
     progress_tx: tokio_mpsc::UnboundedSender<ProgressSaveRequest>,
-    config_override: Option<PathBuf>,
+    config_path: PathBuf,
+    sign_in_tx: tokio_mpsc::UnboundedSender<SignInSave>,
 }
 
 impl BackendBridge {
@@ -184,13 +251,34 @@ impl BackendBridge {
             }
         });
 
+        // Serialize accepted saves so a slow older write cannot win a race.
+        let config_path = config_override.unwrap_or_else(resolve_default_config_path);
+        let save_path = config_path.clone();
+        let save_tx = tx.clone();
+        let save_waker = Arc::clone(&waker);
+        let (sign_in_tx, mut saves) = tokio_mpsc::unbounded_channel::<SignInSave>();
+        rt.spawn(async move {
+            while let Some(save) = saves.recv().await {
+                let result = save_sign_in(save_path.clone(), save.config, save.client).await;
+                emit_shared(
+                    &save_tx,
+                    &save_waker,
+                    BackendEvent::SignInSaved {
+                        attempt_id: save.attempt_id,
+                        result,
+                    },
+                );
+            }
+        });
+
         (
             Self {
                 rt,
                 tx,
                 waker,
                 progress_tx,
-                config_override,
+                config_path,
+                sign_in_tx,
             },
             rx,
         )
@@ -211,10 +299,6 @@ impl BackendBridge {
     pub fn boot(&self) {
         let this = self.clone();
         self.rt.spawn(async move {
-            let cfg_path = this
-                .config_override
-                .clone()
-                .unwrap_or_else(resolve_default_config_path);
             let progress = StreamProgressStore::load(default_stream_progress_path())
                 .map(|s| s.all().clone())
                 .unwrap_or_default();
@@ -222,90 +306,61 @@ impl BackendBridge {
                 .and_then(|lib| lib.list_manifests())
                 .unwrap_or_default();
 
-            let loaded = Config::load_for_gui(this.config_override.as_deref());
-            let (cfg, has_creds) = match loaded {
-                Ok(c) => {
-                    let ready = !c.token.expose_secret().trim().is_empty()
-                        || (!c.username.trim().is_empty()
-                            && !c.password.expose_secret().trim().is_empty());
-                    (c, ready)
-                }
-                Err(_) => (Config::default(), false),
-            };
-
+            let loaded = load_sign_in_config(&this.config_path);
+            let cfg = loaded.as_ref().ok();
+            let has_credentials = cfg.is_some_and(|c| {
+                !c.token.expose_secret().trim().is_empty()
+                    || (!c.username.trim().is_empty()
+                        && !c.password.expose_secret().trim().is_empty())
+            });
             this.emit(BackendEvent::BootReady {
-                config_path: cfg_path,
-                base_url: cfg.base_url.clone(),
-                username: cfg.username.clone(),
-                has_credentials: has_creds,
+                config_path: this.config_path.clone(),
+                base_url: cfg.map(|c| c.base_url.clone()).unwrap_or_default(),
+                username: cfg.map(|c| c.username.clone()).unwrap_or_default(),
+                has_credentials,
+                config_error: loaded.as_ref().err().cloned(),
                 progress,
                 library_manifests,
             });
 
-            if has_creds {
+            if has_credentials && let Ok(cfg) = loaded {
                 this.authenticate_and_fetch_courses(cfg).await;
             }
         });
     }
 
-    /// Authenticates with user-provided credentials, optionally saves atomic `0600` config,
-    /// and fetches enrolled courses. An explicit sign-in always exchanges the entered
-    /// credentials instead of accepting a cached token for a previous account.
-    pub fn sign_in(
-        &self,
-        attempt_id: u64,
-        base_url: String,
-        username: String,
-        password: String,
-        remember_config: bool,
-    ) {
+    /// Do not update shared settings, including the cache, until the UI accepts
+    /// this exact attempt with a successfully fetched catalog.
+    pub fn sign_in(&self, attempt_id: u64, base_url: String, username: String, password: String) {
         let this = self.clone();
         self.rt.spawn(async move {
             let request = AuthRequest::SignIn(attempt_id);
-            let cfg_path = this
-                .config_override
-                .clone()
-                .unwrap_or_else(resolve_default_config_path);
-            let mut cfg = Config::load_for_gui(this.config_override.as_deref())
-                .unwrap_or_else(|_| Config::default());
+            let mut cfg = match load_sign_in_config(&this.config_path) {
+                Ok(cfg) => cfg,
+                Err(error) => {
+                    this.emit(BackendEvent::AuthFailed { request, error });
+                    return;
+                }
+            };
             if !base_url.trim().is_empty() {
                 cfg.base_url = base_url.trim().to_string();
             }
             cfg.username = username.trim().to_string();
             cfg.password = SecretString::from(password);
+            cfg.token = SecretString::from(String::new());
             cfg.apply_defaults();
-            if let Err(e) = cfg.validate() {
-                this.emit(BackendEvent::AuthFailed {
-                    request,
-                    error: scrub_text(&e.to_string()),
-                });
-                return;
+            let result = async {
+                cfg.validate()?;
+                let client = ImpartusClient::from_config(&cfg)?;
+                client
+                    .login_with_credentials(&cfg.username, &cfg.password, None)
+                    .await?;
+                let courses = client.get_courses().await?;
+                Ok::<_, impartus_core::Error>((client, courses))
             }
-            let client = match ImpartusClient::from_config(&cfg) {
-                Ok(c) => c,
-                Err(e) => {
-                    this.emit(BackendEvent::AuthFailed {
-                        request,
-                        error: scrub_text(&e.to_string()),
-                    });
-                    return;
-                }
-            };
-            if let Err(e) = client
-                .login_with_credentials(&cfg.username, &cfg.password, Some(&cfg.token_cache_path))
-                .await
-            {
-                this.emit(BackendEvent::AuthFailed {
-                    request,
-                    error: scrub_text(&e.to_string()),
-                });
-                return;
-            }
-            if remember_config {
-                let _ = cfg.save(&cfg_path);
-            }
-            match client.get_courses().await {
-                Ok(courses) => this.emit(BackendEvent::Authenticated {
+            .await;
+            match result {
+                Ok((client, courses)) => this.emit(BackendEvent::Authenticated {
                     request,
                     config: Box::new(cfg),
                     client,
@@ -317,6 +372,23 @@ impl BackendBridge {
                 }),
             }
         });
+    }
+
+    pub fn remember_sign_in(&self, attempt_id: u64, config: Config, client: ImpartusClient) {
+        if self
+            .sign_in_tx
+            .send(SignInSave {
+                attempt_id,
+                config,
+                client,
+            })
+            .is_err()
+        {
+            self.emit(BackendEvent::SignInSaved {
+                attempt_id,
+                result: Err("Could not queue config save.".into()),
+            });
+        }
     }
 
     async fn authenticate_and_fetch_courses(&self, cfg: Config) {
@@ -333,7 +405,16 @@ impl BackendBridge {
         };
         let authed = match client.try_cached_login(&cfg).await {
             Ok(true) => Ok(()),
-            _ => client.login(&cfg).await,
+            _ if cfg.username.trim().is_empty()
+                || cfg.password.expose_secret().trim().is_empty() =>
+            {
+                Err(impartus_core::Error::CredentialsRequired)
+            }
+            _ => {
+                client
+                    .login_with_credentials(&cfg.username, &cfg.password, None)
+                    .await
+            }
         };
         if let Err(e) = authed {
             self.emit(BackendEvent::AuthFailed {
@@ -356,18 +437,18 @@ impl BackendBridge {
         }
     }
 
-    pub fn refresh_courses(&self, client: ImpartusClient, cfg: Config) {
+    pub fn refresh_courses(&self, generation: u64, client: ImpartusClient, cfg: Config) {
         let this = self.clone();
         self.rt.spawn(async move {
             match client.get_courses().await {
                 Ok(courses) => this.emit(BackendEvent::Authenticated {
-                    request: AuthRequest::Refresh,
+                    request: AuthRequest::Refresh(generation),
                     config: Box::new(cfg),
                     client,
                     courses,
                 }),
                 Err(e) => this.emit(BackendEvent::AuthFailed {
-                    request: AuthRequest::Refresh,
+                    request: AuthRequest::Refresh(generation),
                     error: scrub_text(&e.to_string()),
                 }),
             }
@@ -634,7 +715,7 @@ pub fn index_manifests_by_ttid(manifests: &[Manifest]) -> HashMap<i64, Vec<Manif
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bytes::Bytes;
     use http::{Request, Response, StatusCode};
@@ -655,10 +736,26 @@ mod tests {
     }
 
     #[test]
-    fn explicit_sign_in_rejects_a_previous_cached_account() {
-        let io = tokio::runtime::Runtime::new().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (base_url, server) = io.block_on(async {
+    fn config_defaults_only_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        assert!(load_sign_in_config(&path).is_ok());
+        assert!(!path.exists());
+        assert!(load_sign_in_config(dir.path()).is_err());
+        for bytes in ["{", r#"{"numWorkers":99}"#, r#"{"numWorkers":"SENSITIVE"}"#] {
+            std::fs::write(&path, bytes).unwrap();
+            let error = load_sign_in_config(&path).unwrap_err();
+            assert!(error.contains("Fix or move"));
+            assert!(!error.contains("SENSITIVE"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+        }
+    }
+
+    pub(crate) fn sign_in_server(
+        io: &Runtime,
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        io.block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let seen_server = Arc::clone(&seen);
@@ -690,10 +787,12 @@ mod tests {
                                     {
                                         response(StatusCode::OK, b"{}")
                                     }
-                                    ("POST", "/api/auth/signin") => response(
+                                    ("POST", "/api/auth/signin" | "/empty/auth/signin" | "/failure/auth/signin") => response(
                                         StatusCode::OK,
                                         br#"{"token":"fresh-bob"}"#,
                                     ),
+                                    ("GET", "/empty/subjects") => response(StatusCode::OK, b"[]"),
+                                    ("GET", "/failure/subjects") => response(StatusCode::SERVICE_UNAVAILABLE, b""),
                                     ("GET", "/api/subjects")
                                         if auth == "Bearer fresh-bob" =>
                                     {
@@ -715,9 +814,16 @@ mod tests {
                     });
                 }
             });
-            (format!("http://{addr}/api"), server)
-        });
+            (format!("http://{addr}"), server)
+        })
+    }
 
+    #[test]
+    fn explicit_sign_in_rejects_a_previous_cached_account() {
+        let io = tokio::runtime::Runtime::new().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (host, server) = sign_in_server(&io, seen.clone());
+        let base_url = format!("{host}/api");
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("config.json");
         let token_path = dir.path().join(".token");
@@ -731,7 +837,7 @@ mod tests {
         .unwrap();
 
         let (bridge, rx) = BackendBridge::new(Some(cfg_path));
-        bridge.sign_in(1, base_url, "bob".into(), "bobpw".into(), false);
+        bridge.sign_in(1, base_url, "bob".into(), "bobpw".into());
 
         let ev = rx
             .recv_timeout(Duration::from_secs(10))
@@ -747,6 +853,10 @@ mod tests {
             }
             _ => panic!("explicit sign-in did not authenticate the entered account"),
         }
+        assert!(
+            !token_path.exists(),
+            "the UI has not yet accepted this result"
+        );
         let seen = seen.lock().unwrap();
         assert!(
             seen.iter().any(|entry| entry == "POST /api/auth/signin"),

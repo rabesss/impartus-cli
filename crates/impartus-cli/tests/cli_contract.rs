@@ -82,6 +82,65 @@ async fn static_help_json_and_version_contract() {
     assert_eq!(lh["data"]["command"], "library.verify");
 }
 
+#[tokio::test]
+async fn json_usage_errors_only_reserve_values_for_the_selected_command() {
+    for args in [
+        &["version", "--port", "--json"][..],
+        &["doctor", "--subject", "--json"],
+        &["library", "verify", "--config-path", "--json"],
+        &["serve", "-S", "--json"],
+        &["bogus", "--token-path", "--json"],
+    ] {
+        let result = impartus_cli::run(&s(args)).await;
+        assert_ne!(result.exit_code, 0);
+        assert!(result.stdout.is_empty());
+        let error: Value = serde_json::from_str(&result.stderr).unwrap();
+        assert_eq!(error["success"], false);
+        assert_eq!(error["meta"]["mode"], "json");
+    }
+
+    for args in [
+        &["doctor", "--token-path", "--json"][..],
+        &["library", "verify", "--library-path", "--json"],
+        &["lectures", "-S", "--json"],
+        &["version", "--", "--json"],
+    ] {
+        let args = s(args);
+        assert_eq!(
+            impartus_cli::json_envelope::strip_global_json_flag(&args),
+            (args, false)
+        );
+    }
+}
+
+#[test]
+fn doctor_rejects_invalid_settings_instead_of_inspecting_a_fallback_cache() {
+    let dir = tempdir().unwrap();
+    for raw in [
+        r#"{"numWorkers":99,"tokenCachePath":"custom.token"}"#,
+        r#"{"numWorkers":"PRIVATE_VALUE","tokenCachePath":"custom.token"}"#,
+        "{",
+    ] {
+        fs::write(dir.path().join("config.json"), raw).unwrap();
+        for command in ["doctor", "serve"] {
+            let mut cli = std::process::Command::new(env!("CARGO_BIN_EXE_impartus"));
+            cli.current_dir(dir.path())
+                .arg(command)
+                .env_remove("IMPARTUS_NUM_WORKERS");
+            cli.arg("--json");
+            let output = cli.output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let error: Value = serde_json::from_str(&stderr).unwrap();
+            assert_eq!(error["success"], false);
+            assert_eq!(error["meta"]["command"], command);
+            assert!(stderr.contains("invalid config"), "{stderr}");
+            assert!(!stderr.contains("PRIVATE_VALUE"));
+            assert!(!stderr.contains(".token"));
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn doctor_checks_runtime_config_and_token_paths() {
@@ -181,7 +240,9 @@ async fn library_list_show_verify_and_serve_json_contract() {
     assert_eq!(list.exit_code, 0);
     let lv: Value = serde_json::from_str(&list.stdout).unwrap();
     assert_eq!(lv["meta"]["command"], "library.list");
-    assert_eq!(lv["data"]["artifacts"][0], aid);
+    assert_eq!(lv["data"][0]["manifest"]["artifactId"], aid);
+    assert_eq!(lv["data"][0]["files"][0]["present"], true);
+    assert!(lv["data"][0]["files"][0]["lastVerifiedAt"].is_string());
 
     let show = impartus_cli::run(&s(&[
         "library",
@@ -195,7 +256,7 @@ async fn library_list_show_verify_and_serve_json_contract() {
     assert_eq!(show.exit_code, 0);
     let sv: Value = serde_json::from_str(&show.stdout).unwrap();
     assert_eq!(sv["meta"]["command"], "library.show");
-    assert_eq!(sv["data"]["artifactId"], aid);
+    assert_eq!(sv["data"], lv["data"][0]);
 
     let verify = impartus_cli::run(&s(&[
         "library",
@@ -211,14 +272,27 @@ async fn library_list_show_verify_and_serve_json_contract() {
     assert_eq!(verify.exit_code, 0);
     let vv: Value = serde_json::from_str(&verify.stdout).unwrap();
     assert_eq!(vv["meta"]["command"], "library.verify");
-    assert_eq!(vv["data"]["ok"], true);
+    assert_eq!(vv["data"][0]["ok"], true);
     assert_eq!(
-        vv["data"]["results"][0]["files"][0]["sha256"]
-            .as_str()
-            .unwrap()
-            .len(),
+        vv["data"][0]["files"][0]["sha256"].as_str().unwrap().len(),
         64
     );
+
+    fs::remove_file(dir.path().join("lecture_1.mp4")).unwrap();
+    let missing = impartus_cli::run(&s(&[
+        "library",
+        "verify",
+        &aid,
+        "--library-path",
+        &db_str,
+        "--json",
+    ]))
+    .await;
+    assert_eq!(missing.exit_code, 1);
+    let failure: Value = serde_json::from_str(&missing.stderr).unwrap();
+    assert_eq!(failure["success"], false);
+    assert_eq!(failure["data"][0]["ok"], false);
+    assert_eq!(failure["data"][0]["files"][0]["status"], "missing");
 
     // serve --json non-blocking contract
     let serve_ok = impartus_cli::run(&s(&["serve", "--port", "9090", "--json"])).await;
@@ -230,6 +304,57 @@ async fn library_list_show_verify_and_serve_json_contract() {
 
     let serve_bad = impartus_cli::run(&s(&["serve", "--port", "0", "--json"])).await;
     assert_eq!(serve_bad.exit_code, 1);
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn optional_api_distinguishes_unavailable_storage_and_retries_initialization() {
+    use impartus_core::doctor::DoctorOptions;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("unavailable.db");
+    fs::create_dir(&db).unwrap();
+    let state = Arc::new(impartus_cli::server::ServerState {
+        library_path: db.clone(),
+        doctor_opts: DoctorOptions {
+            config_path: dir.path().join("config.json"),
+            token_path: dir.path().join("token"),
+            state_dir: dir.path().to_owned(),
+            library_path: db.clone(),
+            runtime_base: None,
+            legacy_mpv_mode: true,
+        },
+    });
+    let app = impartus_cli::server::build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = format!("http://{addr}/api/v1/library/artifacts");
+    let response = reqwest::get(&url).await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    let failure: Value = response.json().await.unwrap();
+    assert_eq!(failure, serde_json::json!({"error": "library unavailable"}));
+
+    fs::remove_dir(&db).unwrap();
+    let response = reqwest::get(&url)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let empty: Value = response.json().await.unwrap();
+    assert_eq!(empty, serde_json::json!({"artifacts":[]}));
+    let doctor = reqwest::get(format!("http://{addr}/api/v1/doctor"))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(doctor["checks"].is_array());
+    handle.abort();
 }
 
 #[cfg(feature = "server")]
