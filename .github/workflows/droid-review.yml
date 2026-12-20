@@ -10,7 +10,8 @@ concurrency:
 
 jobs:
   droid-review:
-    if: github.event.pull_request.draft == false
+    # Fork PRs get no secrets, so skip them instead of starting a runner.
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       # Review only: no write to code. Bot PRs (rabesss-dot) reach this job,
@@ -27,7 +28,6 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Run Droid Auto Review
-        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: Factory-AI/droid-action@57bb2e3bbbd607ce18816537b8c00f40ed024b4e # v15.0.1
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
