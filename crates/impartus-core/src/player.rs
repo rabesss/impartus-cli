@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, Notify, oneshot};
@@ -180,11 +180,47 @@ struct IpcState {
     disconnected: Option<String>,
 }
 
+fn lock_state(state: &StdMutex<IpcState>) -> MutexGuard<'_, IpcState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Marks the client disconnected (keeping the first reason) and fails every pending command.
+fn disconnect(state: &StdMutex<IpcState>, reason: &str) {
+    let drained: Vec<oneshot::Sender<Result<Value>>> = {
+        let mut st = lock_state(state);
+        if st.disconnected.is_none() {
+            st.disconnected = Some(reason.to_string());
+        }
+        st.pending.drain().map(|(_, tx)| tx).collect()
+    };
+    for tx in drained {
+        let _ = tx.send(Err(Error::PlayerDisconnected(reason.to_string())));
+    }
+}
+
+/// Removes a command's `pending` entry however its future ends. A command
+/// dropped mid-write may have left a partial frame on the socket, so that
+/// case also disconnects the client.
+struct PendingGuard<'a> {
+    state: &'a StdMutex<IpcState>,
+    req_id: i64,
+    writing: AtomicBool,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        lock_state(self.state).pending.remove(&self.req_id);
+        if *self.writing.get_mut() {
+            disconnect(self.state, "player command cancelled mid-write");
+        }
+    }
+}
+
 /// Asynchronous JSON-IPC client for `mpv` with 1 MiB line cap, `request_id`
 /// correlation, and bounded drop-oldest event fan-out.
 pub struct IpcClient {
     writer: Arc<Mutex<Box<dyn AsyncWrite + Unpin + Send>>>,
-    state: Arc<Mutex<IpcState>>,
+    state: Arc<StdMutex<IpcState>>,
     next_id: AtomicI64,
     max_pending: usize,
     command_timeout: Duration,
@@ -198,7 +234,7 @@ impl IpcClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let state = Arc::new(Mutex::new(IpcState {
+        let state = Arc::new(StdMutex::new(IpcState {
             pending: HashMap::new(),
             disconnected: None,
         }));
@@ -249,10 +285,7 @@ impl IpcClient {
                             }
                         };
                         if let Some(req_id) = parsed.get("request_id").and_then(Value::as_i64) {
-                            let tx = {
-                                let mut st = state_bg.lock().await;
-                                st.pending.remove(&req_id)
-                            };
+                            let tx = lock_state(&state_bg).pending.remove(&req_id);
                             if let Some(tx) = tx {
                                 let err_str = parsed
                                     .get("error")
@@ -279,14 +312,14 @@ impl IpcClient {
                                     .map(str::to_string),
                                 auth_error: None,
                             };
-                            if ev_name == "end-file" {
-                                // Sanitize raw file_error out of public events; only classify 401/403.
-                                if let Some(raw_err) =
-                                    parsed.get("file_error").and_then(Value::as_str)
-                                    && (raw_err.contains("401") || raw_err.contains("403"))
-                                {
-                                    ev.auth_error = Some(true);
-                                }
+                            if ev_name == "end-file"
+                                && parsed
+                                    .get("file_error")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(is_http_auth_failure)
+                            {
+                                // The raw file_error never reaches public events.
+                                ev.auth_error = Some(true);
                             }
                             events_bg.push(ev).await;
                         }
@@ -315,11 +348,20 @@ impl IpcClient {
         }
     }
 
+    /// Sends one command and waits for its correlated reply. A write failure
+    /// or timeout disconnects the client so later commands fail fast.
     pub async fn command(&self, name: &str, args: Vec<Value>) -> Result<Value> {
         let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut cmd_vec = Vec::with_capacity(args.len() + 1);
+        cmd_vec.push(Value::String(name.to_string()));
+        cmd_vec.extend(args);
+        let payload = json!({ "command": cmd_vec, "request_id": req_id });
+        let mut encoded = serde_json::to_vec(&payload)?;
+        encoded.push(b'\n');
+
         let (tx, rx) = oneshot::channel();
         {
-            let mut st = self.state.lock().await;
+            let mut st = lock_state(&self.state);
             if let Some(reason) = &st.disconnected {
                 return Err(Error::PlayerDisconnected(reason.clone()));
             }
@@ -328,30 +370,25 @@ impl IpcClient {
             }
             st.pending.insert(req_id, tx);
         }
-
-        let mut cmd_vec = Vec::with_capacity(args.len() + 1);
-        cmd_vec.push(Value::String(name.to_string()));
-        cmd_vec.extend(args);
-        let payload = json!({ "command": cmd_vec, "request_id": req_id });
-        let mut encoded = serde_json::to_vec(&payload)?;
-        encoded.push(b'\n');
+        let guard = PendingGuard {
+            state: &self.state,
+            req_id,
+            writing: AtomicBool::new(false),
+        };
 
         let write_res = tokio::time::timeout(self.command_timeout, async {
             let mut w = self.writer.lock().await;
+            guard.writing.store(true, Ordering::Relaxed);
             w.write_all(&encoded).await?;
-            w.flush().await
+            w.flush().await?;
+            guard.writing.store(false, Ordering::Relaxed);
+            std::io::Result::Ok(())
         })
         .await;
-
-        match write_res {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) | Err(_) => {
-                let mut st = self.state.lock().await;
-                st.pending.remove(&req_id);
-                return Err(Error::PlayerDisconnected(format!(
-                    "failed to send player command {name:?}"
-                )));
-            }
+        if !matches!(write_res, Ok(Ok(()))) {
+            let reason = format!("failed to send player command {name:?}");
+            disconnect(&self.state, &reason);
+            return Err(Error::PlayerDisconnected(reason));
         }
 
         match tokio::time::timeout(self.command_timeout, rx).await {
@@ -360,11 +397,9 @@ impl IpcClient {
                 "player IPC closed before response".into(),
             )),
             Err(_) => {
-                let mut st = self.state.lock().await;
-                st.pending.remove(&req_id);
-                Err(Error::PlayerDisconnected(format!(
-                    "timed out waiting for player command {name:?}"
-                )))
+                let reason = format!("timed out waiting for player command {name:?}");
+                disconnect(&self.state, &reason);
+                Err(Error::PlayerDisconnected(reason))
             }
         }
     }
@@ -443,18 +478,26 @@ impl IpcClient {
     }
 }
 
-async fn shutdown_state(state: &Arc<Mutex<IpcState>>, events: &SharedEventBus, reason: &str) {
-    let drained: Vec<oneshot::Sender<Result<Value>>> = {
-        let mut st = state.lock().await;
-        if st.disconnected.is_none() {
-            st.disconnected = Some(reason.to_string());
-        }
-        st.pending.drain().map(|(_, tx)| tx).collect()
-    };
-    for tx in drained {
-        let _ = tx.send(Err(Error::PlayerDisconnected(reason.to_string())));
-    }
+async fn shutdown_state(state: &StdMutex<IpcState>, events: &SharedEventBus, reason: &str) {
+    disconnect(state, reason);
     events.close().await;
+}
+
+/// Reports whether an mpv `file_error` carries an HTTP 401 or 403 status: the
+/// code must be its own word, introduced by `HTTP`, `HTTP/x.y`, `error`,
+/// `returned`, `status` or `code`.
+fn is_http_auth_failure(raw: &str) -> bool {
+    let words: Vec<&str> = raw
+        .split_ascii_whitespace()
+        .map(|w| w.trim_matches(|c: char| matches!(c, ':' | ',' | ';' | '(' | ')')))
+        .collect();
+    words.windows(2).any(|pair| {
+        let lead = pair[0].to_ascii_lowercase();
+        matches!(pair[1], "401" | "403")
+            && (lead == "http"
+                || lead.starts_with("http/")
+                || matches!(lead.as_str(), "error" | "returned" | "status" | "code"))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -729,41 +772,44 @@ impl PlayerSession {
         self.client.cycle_video().await
     }
 
-    /// Gracefully quits `mpv`, escalating to `SIGTERM` then `SIGKILL` on its process group.
-    pub async fn close(&self) -> Result<()> {
+    /// Gracefully quits `mpv`, escalating to `SIGTERM` then `SIGKILL` on its
+    /// process group, and returns its exit status. A status that is not
+    /// success (a non-zero code, or a signal including our own escalation)
+    /// means mpv did not end cleanly.
+    pub async fn close(&self) -> Result<ExitStatus> {
         let _ = self.client.quit().await;
         self.client.shutdown().await;
 
         let mut child = self.child.lock().await;
-        if tokio::time::timeout(self.quit_timeout, child.wait())
-            .await
-            .is_err()
-        {
+        let mut waited = tokio::time::timeout(self.quit_timeout, child.wait()).await;
+        if waited.is_err() {
             #[cfg(unix)]
-            if let Some(pid) = child.id() {
-                let pgid = -(pid as libc::pid_t);
-                // SAFETY: `pid` is our child's process group leader (`process_group(0)`).
-                unsafe {
-                    libc::kill(pgid, libc::SIGTERM);
-                }
-            }
-            if tokio::time::timeout(self.kill_timeout / 2, child.wait())
-                .await
-                .is_err()
-            {
-                #[cfg(unix)]
-                if let Some(pid) = child.id() {
-                    let pgid = -(pid as libc::pid_t);
-                    unsafe {
-                        libc::kill(pgid, libc::SIGKILL);
-                    }
-                }
-                let _ = child.kill().await;
-                let _ = tokio::time::timeout(self.kill_timeout / 2, child.wait()).await;
-            }
+            signal_process_group(&child, libc::SIGTERM);
+            waited = tokio::time::timeout(self.kill_timeout / 2, child.wait()).await;
+        }
+        if waited.is_err() {
+            #[cfg(unix)]
+            signal_process_group(&child, libc::SIGKILL);
+            let _ = child.start_kill();
+            waited = tokio::time::timeout(self.kill_timeout / 2, child.wait()).await;
         }
         self.runtime.cleanup();
-        Ok(())
+        match waited {
+            Ok(status) => Ok(status?),
+            Err(_) => Err(Error::PlayerDisconnected(
+                "mpv did not exit after SIGKILL".into(),
+            )),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn signal_process_group(child: &tokio::process::Child, signal: libc::c_int) {
+    if let Some(pid) = child.id() {
+        // SAFETY: `pid` leads the process group created by `process_group(0)`.
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), signal);
+        }
     }
 }
 
@@ -772,12 +818,7 @@ impl Drop for PlayerSession {
         let child = self.child.get_mut();
         if matches!(child.try_wait(), Ok(None)) {
             #[cfg(unix)]
-            if let Some(pid) = child.id() {
-                // SAFETY: `pid` leads the process group created by `process_group(0)`.
-                unsafe {
-                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-                }
-            }
+            signal_process_group(child, libc::SIGKILL);
             let _ = child.start_kill();
         }
     }
@@ -871,6 +912,216 @@ mod tests {
         assert!(matches!(disc, Error::PlayerDisconnected(_)));
 
         server.await.unwrap();
+    }
+
+    /// Fake mpv peer: replies `success` to every command whose name is not in `silent`.
+    fn spawn_fake_peer(
+        peer: tokio::io::DuplexStream,
+        silent: &'static [&'static str],
+    ) -> tokio::task::JoinHandle<Vec<String>> {
+        tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(peer);
+            let mut lines = BufReader::new(r).lines();
+            let mut seen = Vec::new();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                let name = v["command"][0].as_str().unwrap().to_string();
+                if !silent.contains(&name.as_str()) {
+                    let reply =
+                        json!({ "request_id": v["request_id"], "error": "success", "data": 1 });
+                    if w.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                seen.push(name);
+            }
+            seen
+        })
+    }
+
+    fn duplex_client(command_timeout: Duration) -> (IpcClient, tokio::io::DuplexStream) {
+        let (ours, peer) = tokio::io::duplex(64 * 1024);
+        let (r, w) = tokio::io::split(ours);
+        (IpcClient::from_io(r, w, command_timeout), peer)
+    }
+
+    #[tokio::test]
+    async fn cancelled_commands_release_their_pending_slots() {
+        let (mut client, peer) = duplex_client(Duration::from_secs(5));
+        client.max_pending = 2;
+        let _peer = spawn_fake_peer(peer, &["set_property"]);
+
+        for _ in 0..2 {
+            let cancelled =
+                tokio::time::timeout(Duration::from_millis(50), client.pause(true)).await;
+            assert!(
+                cancelled.is_err(),
+                "the fake peer never answers set_property"
+            );
+        }
+        let reply = client.command("get_property", vec![json!("volume")]).await;
+        assert_eq!(reply.unwrap(), json!(1));
+    }
+
+    #[tokio::test]
+    async fn reply_timeout_disconnects_so_later_commands_fail_fast() {
+        let (client, peer) = duplex_client(Duration::from_millis(100));
+        let peer = spawn_fake_peer(peer, &["set_property"]);
+
+        let first = client.pause(true).await.unwrap_err();
+        assert!(matches!(first, Error::PlayerDisconnected(_)));
+        let second = client
+            .command("get_property", vec![json!("volume")])
+            .await
+            .unwrap_err();
+        match second {
+            Error::PlayerDisconnected(reason) => assert_eq!(
+                reason,
+                "timed out waiting for player command \"set_property\""
+            ),
+            other => panic!("unexpected {other:?}"),
+        }
+        client.shutdown().await;
+        drop(client);
+        assert_eq!(peer.await.unwrap(), ["set_property"]);
+    }
+
+    #[tokio::test]
+    async fn write_failure_disconnects_without_touching_the_socket_again() {
+        use std::pin::Pin;
+        use std::sync::atomic::AtomicUsize;
+        use std::task::{Context, Poll};
+
+        struct BrokenWriter(Arc<AtomicUsize>);
+        impl AsyncWrite for BrokenWriter {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let writes = Arc::new(AtomicUsize::new(0));
+        let (reader, _peer) = tokio::io::duplex(1024);
+        let client =
+            IpcClient::from_io(reader, BrokenWriter(writes.clone()), Duration::from_secs(5));
+        for _ in 0..2 {
+            let err = client.pause(true).await.unwrap_err();
+            assert!(matches!(err, Error::PlayerDisconnected(_)));
+        }
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn command_cancelled_mid_write_disconnects_the_client() {
+        let (reader, _reader_peer) = tokio::io::duplex(1024);
+        let (writer, _unread_peer) = tokio::io::duplex(1);
+        let client = IpcClient::from_io(reader, writer, Duration::from_secs(5));
+
+        let cancelled = tokio::time::timeout(Duration::from_millis(50), client.pause(true)).await;
+        assert!(cancelled.is_err());
+        let next = tokio::time::timeout(Duration::from_secs(1), client.pause(false))
+            .await
+            .expect("a client with a torn frame must fail fast");
+        assert!(matches!(next, Err(Error::PlayerDisconnected(_))));
+    }
+
+    #[test]
+    fn auth_failure_needs_an_http_status_word() {
+        for raw in [
+            "HTTP 401 token=secret",
+            "HTTP error 403 Forbidden",
+            "Server returned 401 Unauthorized (authorization failed)",
+            "Server returned 403 Forbidden (access denied)",
+            "HTTP/1.1 403 Forbidden",
+            "status: 401",
+        ] {
+            assert!(is_http_auth_failure(raw), "{raw}");
+        }
+        for raw in [
+            "loading failed",
+            "/tmp/s401/master.m3u8: loading failed",
+            "segment 4013 missing",
+            "error 4031",
+            "token=403abc",
+            "401",
+            "HTTP 404 Not Found",
+        ] {
+            assert!(!is_http_auth_failure(raw), "{raw}");
+        }
+    }
+
+    #[tokio::test]
+    async fn end_file_auth_flag_ignores_status_digits_inside_other_text() {
+        let (client, peer) = duplex_client(Duration::from_secs(1));
+        let (_r, mut w) = tokio::io::split(peer);
+        for file_error in [
+            "/tmp/s401/master.m3u8: loading failed",
+            "HTTP error 403 Forbidden",
+        ] {
+            let ev = json!({ "event": "end-file", "reason": "error", "file_error": file_error });
+            w.write_all(format!("{ev}\n").as_bytes()).await.unwrap();
+        }
+        assert_eq!(client.next_event().await.unwrap().auth_error, None);
+        assert_eq!(client.next_event().await.unwrap().auth_error, Some(true));
+    }
+
+    #[cfg(unix)]
+    fn session_running(script: &str, quit_timeout: Duration) -> (PlayerSession, tempfile::TempDir) {
+        let dir = tempdir().unwrap();
+        let (ours, peer) = tokio::io::duplex(1024);
+        drop(peer);
+        let (r, w) = tokio::io::split(ours);
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", script]).process_group(0).kill_on_drop(true);
+        let session = PlayerSession {
+            client: IpcClient::from_io(r, w, Duration::from_secs(1)),
+            child: Mutex::new(cmd.spawn().unwrap()),
+            runtime: ReservedRuntime {
+                dir: dir.path().to_path_buf(),
+                socket_path: dir.path().join("sock"),
+                owns_dir: false,
+            },
+            quit_timeout,
+            kill_timeout: Duration::from_millis(400),
+        };
+        (session, dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn close_returns_the_mpv_exit_status() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let (clean, _d1) = session_running("exit 0", Duration::from_secs(2));
+        assert!(clean.close().await.unwrap().success());
+
+        let (failed, _d2) = session_running("exit 3", Duration::from_secs(2));
+        assert_eq!(failed.close().await.unwrap().code(), Some(3));
+
+        let (hung, _d3) = session_running("exec sleep 30", Duration::from_millis(50));
+        assert_eq!(hung.close().await.unwrap().signal(), Some(libc::SIGTERM));
+
+        let (stubborn, _d4) = session_running(
+            "trap '' TERM; while :; do sleep 1; done",
+            Duration::from_millis(50),
+        );
+        assert_eq!(
+            stubborn.close().await.unwrap().signal(),
+            Some(libc::SIGKILL)
+        );
     }
 
     #[cfg(target_os = "linux")]
