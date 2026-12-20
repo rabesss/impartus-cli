@@ -57,6 +57,13 @@ class ReleaseBinariesTest(unittest.TestCase):
         self.assertEqual(len(upload), 1)
         self.assertEqual(upload[0]["if"], "needs.release-please.outputs.release_created == 'true'")
 
+    def test_release_runs_never_overlap_or_cancel(self):
+        # Overlapping release-please runs race on the release PR, and a
+        # cancelled run could leave a release without its binaries.
+        concurrency = self.release["concurrency"]
+        self.assertIn("${{ github.ref }}", concurrency["group"])
+        self.assertIs(concurrency["cancel-in-progress"], False)
+
     def test_release_dispatches_versioned_packages(self):
         job = self.release["jobs"]["dispatch-release-package"]
         text = run_text(job)

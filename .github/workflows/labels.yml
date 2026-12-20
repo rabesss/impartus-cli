@@ -1,10 +1,6 @@
-# GitHub Issue Labels Configuration
-# Run this workflow manually to sync labels to the repository
-# Labels follow: priority, type, area, and status categories
-
 name: Sync Labels
 on:
-  workflow_dispatch: # Manual trigger
+  workflow_dispatch:
   push:
     paths:
       - '.github/labels.yml'

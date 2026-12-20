@@ -3,7 +3,7 @@
 import re
 import unittest
 
-from _repo import checkout_steps, load_yaml_text, read, workflow, workflow_paths, ROOT
+from _repo import WORKFLOWS, checkout_steps, load_yaml_text, steps, workflow, workflow_paths
 
 SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 PULLFROG = re.compile(r"^pullfrog/pullfrog(/[^@]*)?@", re.IGNORECASE)
@@ -77,16 +77,27 @@ class WorkflowPinningTest(unittest.TestCase):
                 self.assertEqual(bool(unsupported_action_refs(text)), unsupported)
 
 
+def workflow_jobs():
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_id, job in workflow(path.name)["jobs"].items():
+            yield path.name, job_id, job
+
+
 class CheckoutCredentialsTest(unittest.TestCase):
-    def test_build_and_scan_checkouts_drop_credentials(self):
-        jobs = list(workflow("ci.yml")["jobs"].items()) + list(workflow("security.yml")["jobs"].items())
-        jobs.append(("build-release", workflow("release.yml")["jobs"]["build-release"]))
-        jobs += list(workflow("packages.yml")["jobs"].items())
-        jobs += list(workflow("labels.yml")["jobs"].items())
-        for job_id, job in jobs:
+    # The Droid tag workflow is kept as the vendor ships it.
+    KEEPS_CREDENTIALS = {"droid.yml"}
+
+    def test_checkouts_drop_credentials(self):
+        for name, job_id, job in workflow_jobs():
+            if name in self.KEEPS_CREDENTIALS:
+                continue
             for step in checkout_steps(job):
-                with self.subTest(job=job_id):
+                with self.subTest(workflow=name, job=job_id):
                     self.assertIs((step.get("with") or {}).get("persist-credentials"), False)
+
+    def test_release_please_runs_without_a_checkout(self):
+        # The action works through the API; a checkout would only add a token on disk.
+        self.assertEqual(checkout_steps(workflow("release.yml")["jobs"]["release-please"]), [])
 
     def test_no_go_or_bun_toolchains_remain(self):
         for path in workflow_paths():
@@ -95,10 +106,6 @@ class CheckoutCredentialsTest(unittest.TestCase):
                 self.assertNotIn("actions/setup-go", text)
                 self.assertNotIn("oven-sh/setup-bun", text)
                 self.assertNotIn("go-version-file", text)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class WorkflowInventoryTest(unittest.TestCase):
@@ -136,3 +143,33 @@ class WorkflowInventoryTest(unittest.TestCase):
         # a workflow fails at startup on every PR instead of running.
         for path in workflow_paths():
             self.assertNotIn("pull_request_target", workflow(path.name)["on"], path.name)
+
+
+class TokenPermissionsTest(unittest.TestCase):
+    def test_every_job_declares_its_token_permissions(self):
+        # Without a permissions block a job gets the repository default token.
+        for name, job_id, job in workflow_jobs():
+            with self.subTest(workflow=name, job=job_id):
+                self.assertTrue("permissions" in job or "permissions" in workflow(name))
+
+
+class ToolInstallTest(unittest.TestCase):
+    def test_installed_tools_are_pinned_and_checksummed(self):
+        found = 0
+        for name, job_id, job in workflow_jobs():
+            for step in steps(job):
+                if not str(step.get("uses", "")).startswith("taiki-e/install-action@"):
+                    continue
+                found += 1
+                options = step["with"]
+                with self.subTest(workflow=name, job=job_id):
+                    for tool in re.split(r"[\s,]+", options["tool"].strip()):
+                        self.assertRegex(tool, r"^[a-z0-9-]+@\d+\.\d+\.\d+$")
+                    # No silent fallback to cargo-binstall or a source build.
+                    self.assertEqual(options.get("fallback"), "none")
+                    self.assertNotIn("checksum", options)
+        self.assertGreater(found, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -147,9 +147,6 @@ jobs:
           docker run --rm --entrypoint sh impartus:permission-test -c \
             'test "$(id -u)" -ne 0 && test -w /work -a -w /work/temp -a -w /work/downloads'
 
-      - name: Verify CLI entrypoint
-        run: docker run --rm impartus:permission-test --help
-
       - name: Smoke test CLI and ffmpeg
         run: scripts/container-smoke.sh impartus:permission-test linux/amd64
 

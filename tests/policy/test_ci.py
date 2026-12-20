@@ -5,14 +5,21 @@ import unittest
 
 from _repo import find_job, read, run_text, rust_toolchain, steps, workflow
 
-REQUIRED_CHECKS = [
-    "Lint",
-    "Test",
-    "Build",
-    "Container permissions",
-    "Windows token-cache security",
-    "GUI",
-]
+REQUIRED_CHECKS = {
+    "ci.yml": [
+        "Lint",
+        "Test",
+        "Build",
+        "Container permissions",
+        "Windows token-cache security",
+        "GUI",
+    ],
+    "security.yml": [
+        "Secret Scanning",
+        "Rust Security Analysis",
+        "Dependency Audit",
+    ],
+}
 
 CARGO_COMMAND = re.compile(r"(?:\bcargo|\$\(CARGO\))\s+(build|test|clippy|check|run|install|doc)\b[^\n]*")
 
@@ -32,16 +39,25 @@ class CIJobsTest(unittest.TestCase):
     def setUp(self):
         self.ci = workflow("ci.yml")
 
-    def test_required_check_names_exist(self):
-        names = [job.get("name") for job in self.ci["jobs"].values()]
-        for name in REQUIRED_CHECKS:
-            with self.subTest(check=name):
-                self.assertIn(name, names)
+    def test_required_checks_run_on_every_pull_request_and_main_push(self):
+        # Branch protection waits for these names; a filtered or skipped job
+        # would leave the check pending and block every merge.
+        for source, names in REQUIRED_CHECKS.items():
+            wf = workflow(source)
+            with self.subTest(workflow=source):
+                self.assertEqual(wf["on"]["pull_request"], {"branches": ["main"]})
+                self.assertEqual(wf["on"]["push"], {"branches": ["main"]})
+                self.assertIn("workflow_dispatch", wf["on"])
+            for name in names:
+                with self.subTest(workflow=source, check=name):
+                    self.assertNotIn("if", find_job(wf, name))
 
-    def test_runs_on_pull_requests_and_main(self):
-        self.assertEqual(self.ci["on"]["pull_request"]["branches"], ["main"])
-        self.assertEqual(self.ci["on"]["push"]["branches"], ["main"])
-        self.assertIn("workflow_dispatch", self.ci["on"])
+    def test_superseded_pull_request_runs_are_cancelled(self):
+        for source in REQUIRED_CHECKS:
+            concurrency = workflow(source)["concurrency"]
+            with self.subTest(workflow=source):
+                self.assertIn("${{ github.ref }}", concurrency["group"])
+                self.assertEqual(concurrency["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
 
     def test_default_permissions_are_read_only(self):
         self.assertEqual(self.ci["permissions"], {"contents": "read"})
@@ -108,12 +124,13 @@ class CargoInvocationTest(unittest.TestCase):
                     with self.subTest(source=source, command=command):
                         self.assertIn("--features server", command)
 
-    def test_cargo_install_pins_a_version(self):
+    def test_workflows_do_not_compile_tools(self):
+        # Building cargo-deny and cargo-audit from source took about five
+        # runner-minutes per run; tools come from taiki-e/install-action.
         for source in self.SOURCES[:3]:
             for command in cargo_commands(commands_in(source)):
-                if command.startswith("cargo install"):
-                    with self.subTest(source=source, command=command):
-                        self.assertRegex(command, r"--version \d+\.\d+\.\d+")
+                with self.subTest(source=source, command=command):
+                    self.assertFalse(command.startswith("cargo install"))
 
 
 class ToolchainPinTest(unittest.TestCase):
