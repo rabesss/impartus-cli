@@ -1486,7 +1486,7 @@ mod tests {
         let mut st = AppState::new(false, Some(path.clone()));
         st.username_input = TextEdit::new("bob");
         st.password_input = TextEdit::new("fixture");
-        st.base_url_input = TextEdit::new(&format!("{host}/failure"));
+        st.base_url_input = TextEdit::new(format!("{host}/failure"));
         fs::write(&path, "{").unwrap();
         st.submit_sign_in();
         next_response(&mut st);
@@ -1498,7 +1498,7 @@ mod tests {
         assert!(st.auth_error.is_some());
         unchanged();
 
-        st.base_url_input = TextEdit::new(&format!("{host}/empty"));
+        st.base_url_input = TextEdit::new(format!("{host}/empty"));
         st.submit_sign_in();
         let closed = st.rx.recv_timeout(Duration::from_secs(10)).unwrap();
         st.close_auth_modal();
