@@ -41,6 +41,7 @@ class CIJobsTest(unittest.TestCase):
     def test_runs_on_pull_requests_and_main(self):
         self.assertEqual(self.ci["on"]["pull_request"]["branches"], ["main"])
         self.assertEqual(self.ci["on"]["push"]["branches"], ["main"])
+        self.assertIn("workflow_dispatch", self.ci["on"])
 
     def test_default_permissions_are_read_only(self):
         self.assertEqual(self.ci["permissions"], {"contents": "read"})
