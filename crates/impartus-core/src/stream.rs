@@ -357,10 +357,13 @@ impl ProxyState {
                         let state = Arc::clone(self);
                         tokio::spawn(async move {
                             let outcome = state.compute_segment(view, idx).await;
-                            if let SegmentFetchOutcome::Ok(bytes) = &outcome
-                                && !state.is_closed()
-                            {
-                                state.cache.lock().await.insert(key, bytes.clone());
+                            if let SegmentFetchOutcome::Ok(bytes) = &outcome {
+                                // Shutdown flags closed before it clears the cache, so
+                                // checking under the lock keeps decrypted bytes out of it.
+                                let mut cache = state.cache.lock().await;
+                                if !state.is_closed() {
+                                    cache.insert(key, bytes.clone());
+                                }
                             }
                             state.in_flight.lock().await.remove(&key);
                             let _ = tx.send(Some(outcome));
@@ -978,23 +981,29 @@ async fn transcode_ts_audio_to_mp3(ffmpeg_bin: &Path, input: Vec<u8>) -> Result<
     let run = async {
         let mut out = Vec::new();
         let mut err = Vec::new();
+        // Neither pipe may be left full: ffmpeg would block on it and the
+        // other read would never see EOF.
         let read_out = async {
             (&mut stdout)
                 .take(MAX_SEGMENT_BYTES as u64 + 1)
                 .read_to_end(&mut out)
-                .await
+                .await?;
+            if out.len() > MAX_SEGMENT_BYTES {
+                let _ = child.start_kill();
+            }
+            Ok::<_, std::io::Error>(())
         };
         let read_err = async {
             (&mut stderr)
                 .take(MAX_FFMPEG_STDERR_BYTES as u64)
                 .read_to_end(&mut err)
-                .await
+                .await?;
+            tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await
         };
         let (r_out, r_err) = tokio::join!(read_out, read_err);
         r_out?;
         r_err?;
         if out.len() > MAX_SEGMENT_BYTES {
-            let _ = child.start_kill();
             return Err(Error::Ffmpeg(
                 "ffmpeg output exceeds the segment size limit".into(),
             ));
@@ -1557,5 +1566,44 @@ mod tests {
             SegmentFetchOutcome::Err(StatusCode::SERVICE_UNAVAILABLE, _)
         ));
         origin.abort();
+    }
+
+    #[cfg(unix)]
+    fn fake_ffmpeg(dir: &Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("ffmpeg");
+        std::fs::write(&path, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transcode_survives_ffmpeg_stderr_beyond_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_ffmpeg(dir.path(), "head -c 1048576 /dev/zero >&2\nprintf done");
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            transcode_ts_audio_to_mp3(&bin, vec![0u8; 188]),
+        )
+        .await
+        .expect("a chatty ffmpeg must not stall the transcode")
+        .unwrap();
+        assert_eq!(out, b"done");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transcode_kills_ffmpeg_that_overflows_stdout() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_ffmpeg(dir.path(), "exec cat /dev/zero");
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            transcode_ts_audio_to_mp3(&bin, vec![0u8; 188]),
+        )
+        .await
+        .expect("an endless ffmpeg must be stopped at the size limit")
+        .unwrap_err();
+        assert!(err.to_string().contains("segment size limit"), "{err}");
     }
 }

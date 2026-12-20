@@ -535,7 +535,11 @@ fn reserve_runtime_socket(runtime_base: Option<&Path>) -> Result<ReservedRuntime
         };
 
         if !dir.exists() {
-            fs::create_dir_all(&dir)?;
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)?;
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         }
         let meta = fs::symlink_metadata(&dir)?;

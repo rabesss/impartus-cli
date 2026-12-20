@@ -132,10 +132,19 @@ fn deserialize_nullable_description<'de, D: serde::Deserializer<'de>>(
     Option::<String>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StreamInfo {
     pub quality: String,
     pub url: String,
+}
+
+impl std::fmt::Debug for StreamInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamInfo")
+            .field("quality", &self.quality)
+            .field("url", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -302,5 +311,16 @@ mod debug_tests {
             has_multiple_views: false,
         };
         assert!(!format!("{playlist:?}").contains("tok_secret"));
+    }
+
+    #[test]
+    fn stream_info_debug_hides_the_signed_url() {
+        let info = StreamInfo {
+            quality: "720".into(),
+            url: "https://cdn.example/index.m3u8?token=tok_secret".into(),
+        };
+        let shown = format!("{info:?}");
+        assert!(shown.contains("720"));
+        assert!(!shown.contains("tok_secret") && !shown.contains("cdn.example"));
     }
 }
