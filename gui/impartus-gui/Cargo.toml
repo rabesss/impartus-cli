@@ -1,0 +1,23 @@
+[package]
+name = "impartus-gui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native desktop streaming studio for Impartus built with anomalyco/rune on top of impartus-core."
+
+[dependencies]
+impartus-core = { path = "../../crates/impartus-core" }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "511ae33627a27b5e90af2b559a64f9eb44e80751" }
+rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "511ae33627a27b5e90af2b559a64f9eb44e80751", default-features = false }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune.git", rev = "511ae33627a27b5e90af2b559a64f9eb44e80751" }
+tokio = { version = "1", features = ["process", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+aes = "0.8"
+cbc = "0.1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+bytes = "1"
+tempfile = "3"

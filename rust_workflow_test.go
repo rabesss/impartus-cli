@@ -24,6 +24,7 @@ type rustStep struct {
 	Uses string         `yaml:"uses"`
 	Run  string         `yaml:"run"`
 	If   string         `yaml:"if"`
+	Dir  string         `yaml:"working-directory"`
 }
 
 type rustJob struct {
@@ -57,6 +58,7 @@ func validateRustFilters(wf rustWorkflow) error {
 		"**/Cargo.toml",
 		"**/Cargo.lock",
 		"crates/**",
+		"gui/**",
 		"rust-toolchain",
 		"rust-toolchain.toml",
 		"rustfmt.toml",
@@ -243,20 +245,22 @@ func validateRustToolchain(wf rustWorkflow) error {
 	}
 	const install = `rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
 echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"`
-	exported := false
-	for _, step := range wf.Jobs["check"].Steps {
-		command := strings.TrimSpace(step.Run)
-		if strings.HasPrefix(command, "cargo ") || strings.HasPrefix(step.Uses, "Swatinem/rust-cache@") {
-			if !exported {
-				return fmt.Errorf("install and export RUSTUP_TOOLCHAIN before cache and Cargo steps")
+	for _, name := range []string{"check", "gui"} {
+		exported := false
+		for _, step := range wf.Jobs[name].Steps {
+			command := strings.TrimSpace(step.Run)
+			if strings.HasPrefix(command, "cargo ") || strings.HasPrefix(step.Uses, "Swatinem/rust-cache@") {
+				if !exported {
+					return fmt.Errorf("%s: install and export RUSTUP_TOOLCHAIN before cache and Cargo steps", name)
+				}
+			}
+			if command == install && step.If == rustWorkspaceGuard {
+				exported = true
 			}
 		}
-		if command == install && step.If == rustWorkspaceGuard {
-			exported = true
+		if !exported {
+			return fmt.Errorf("%s job must install and export its toolchain", name)
 		}
-	}
-	if !exported {
-		return fmt.Errorf("check job must install and export its toolchain")
 	}
 	return nil
 }
@@ -266,11 +270,55 @@ func TestRustWorkflowToolchainOverride(t *testing.T) {
 	if err := validateRustToolchain(wf); err != nil {
 		t.Fatal(err)
 	}
-	for i, step := range wf.Jobs["check"].Steps {
-		wf.Jobs["check"].Steps[i].Run = strings.ReplaceAll(step.Run,
-			`echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"`, `rustup default "$RUST_TOOLCHAIN"`)
+	for _, name := range []string{"check", "gui"} {
+		wf := readRustWorkflow(t)
+		for i, step := range wf.Jobs[name].Steps {
+			wf.Jobs[name].Steps[i].Run = strings.ReplaceAll(step.Run,
+				`echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"`, `rustup default "$RUST_TOOLCHAIN"`)
+		}
+		if validateRustToolchain(wf) == nil {
+			t.Errorf("%s: rustup default can be overridden by a checked-in rust-toolchain file", name)
+		}
 	}
-	if validateRustToolchain(wf) == nil {
-		t.Error("rustup default can be overridden by a checked-in rust-toolchain file")
+}
+
+func validateRustGUIChecks(wf rustWorkflow) error {
+	required := []string{
+		"cargo fmt --all --check",
+		"cargo clippy --all-targets --workspace --locked -- -D warnings",
+		"cargo test --workspace --locked",
+	}
+	detected := false
+	for _, step := range wf.Jobs["gui"].Steps {
+		command := strings.TrimSpace(step.Run)
+		if step.ID == "workspace" && step.If == "" && strings.HasPrefix(command, "if [ -f gui/Cargo.toml ]; then") {
+			detected = true
+		}
+		i := slices.Index(required, command)
+		if i < 0 {
+			continue
+		}
+		if !detected || step.If != rustWorkspaceGuard || step.Dir != "gui" {
+			return fmt.Errorf("gui step %q must follow gui/Cargo.toml detection, be guarded and run in gui/", command)
+		}
+		required = slices.Delete(required, i, i+1)
+	}
+	if len(required) > 0 {
+		return fmt.Errorf("gui job missing commands: %q", required)
+	}
+	return nil
+}
+
+func TestRustWorkflowRunsGUIChecks(t *testing.T) {
+	wf := readRustWorkflow(t)
+	if err := validateRustGUIChecks(wf); err != nil {
+		t.Fatal(err)
+	}
+	job := wf.Jobs["gui"]
+	for i := range job.Steps {
+		job.Steps[i].Dir = ""
+	}
+	if validateRustGUIChecks(wf) == nil {
+		t.Error("accepted gui checks that run in the repository root")
 	}
 }
