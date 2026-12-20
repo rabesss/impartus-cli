@@ -396,3 +396,11 @@ async fn download_lecture_resumes_failed_workspace_and_cleans_on_success() {
         .expect("mock server should have served exactly four requests")
         .unwrap();
 }
+
+#[cfg(not(unix))]
+#[test]
+fn private_library_state_fails_closed_off_unix() {
+    let dir = tempdir().unwrap();
+    let err = impartus_core::library::Library::open(&dir.path().join("library.db")).unwrap_err();
+    assert!(matches!(err, Error::InvalidConfig(_)), "{err}");
+}

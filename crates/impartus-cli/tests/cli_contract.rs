@@ -178,6 +178,8 @@ fn doctor_checks_runtime_config_and_token_paths() {
     );
 }
 
+// Library and watch state are Unix-only and fail closed elsewhere.
+#[cfg(unix)]
 #[tokio::test]
 async fn library_list_show_verify_and_serve_json_contract() {
     let dir = tempdir().unwrap();
@@ -430,6 +432,8 @@ async fn optional_axum_server_serves_health_and_library_on_loopback() {
     handle.abort();
 }
 
+// Library and watch state are Unix-only and fail closed elsewhere.
+#[cfg(unix)]
 #[tokio::test]
 async fn courses_lectures_watch_download_and_play_cli_contracts() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
