@@ -685,25 +685,50 @@ impl BackendBridge {
     pub fn launch_external_mpv(&self, url: String, start_seconds: f64) {
         let this = self.clone();
         self.rt.spawn(async move {
-            let mut cmd = tokio::process::Command::new("mpv");
-            cmd.arg("--no-config");
-            if start_seconds > 1.0 {
-                cmd.arg(format!("--start={start_seconds:.1}"));
-            }
-            cmd.arg("--").arg(&url);
-            cmd.stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            match cmd.spawn() {
-                Ok(_) => this.emit(BackendEvent::ExternalMpvStatus(
-                    "Opened stream in external mpv".into(),
-                )),
+            match spawn_external_mpv(&url, start_seconds).await {
+                Ok(mut child) => {
+                    this.emit(BackendEvent::ExternalMpvStatus(
+                        "Opened stream in external mpv".into(),
+                    ));
+                    let _ = child.wait().await;
+                }
                 Err(e) => this.emit(BackendEvent::ExternalMpvStatus(format!(
                     "Could not launch mpv: {e}"
                 ))),
             }
         });
     }
+}
+
+/// The stream URL carries a capability token, so it goes to mpv as a stdin
+/// playlist instead of on the command line where other local users can read it.
+async fn spawn_external_mpv(
+    url: &str,
+    start_seconds: f64,
+) -> std::io::Result<tokio::process::Child> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut cmd = impartus_core::process::command("mpv");
+    cmd.args(["--no-config", "--load-scripts=no"]);
+    if start_seconds > 1.0 {
+        cmd.arg(format!("--start={start_seconds:.1}"));
+    }
+    cmd.arg("--playlist=-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn()?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let written = async {
+        stdin.write_all(format!("{url}\n").as_bytes()).await?;
+        stdin.shutdown().await
+    }
+    .await;
+    if let Err(e) = written {
+        let _ = child.kill().await;
+        return Err(e);
+    }
+    Ok(child)
 }
 
 pub fn index_manifests_by_ttid(manifests: &[Manifest]) -> HashMap<i64, Vec<Manifest>> {

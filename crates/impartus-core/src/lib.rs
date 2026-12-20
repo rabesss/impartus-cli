@@ -14,6 +14,7 @@ pub mod library;
 pub mod lockfile;
 pub mod models;
 pub mod player;
+pub mod process;
 pub mod secrets;
 pub mod selection;
 pub mod stream;

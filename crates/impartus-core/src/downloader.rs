@@ -640,11 +640,7 @@ struct ResumeMeta {
 }
 
 fn private_child(bin: &Path) -> Command {
-    let mut child = Command::new(bin);
-    child
-        .env_remove("IMPARTUS_USERNAME")
-        .env_remove("IMPARTUS_PASSWORD");
-    child
+    crate::process::command(bin)
 }
 
 struct ResumeState {

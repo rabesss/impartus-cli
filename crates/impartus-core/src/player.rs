@@ -607,7 +607,7 @@ impl PlayerSession {
         use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
         let runtime = reserve_runtime_socket(opts.runtime_base.as_deref())?;
-        let mut cmd = tokio::process::Command::new(&opts.mpv_bin);
+        let mut cmd = crate::process::command(&opts.mpv_bin);
         cmd.args([
             "--idle=yes",
             "--no-config",
@@ -628,8 +628,6 @@ impl PlayerSession {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .env_remove("IMPARTUS_USERNAME")
-            .env_remove("IMPARTUS_PASSWORD")
             .kill_on_drop(true);
         cmd.process_group(0);
 

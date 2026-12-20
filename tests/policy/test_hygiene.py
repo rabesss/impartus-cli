@@ -14,9 +14,16 @@ MAX_PRODUCTION_RUST_LINES = 1800
 def production_lines(text: str) -> int:
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        if line.startswith("#[cfg(test)]"):
+        if line.startswith(("#[cfg(test)]", "#[cfg(all(test")):
             return index
     return len(lines)
+
+
+def production_rust_sources():
+    for path in tracked_files():
+        if path.endswith(".rs") and "/src/" in path:
+            text = read(path)
+            yield path, "\n".join(text.splitlines()[: production_lines(text)])
 
 
 class GoRemovalTest(unittest.TestCase):
@@ -96,6 +103,26 @@ class FileSizeTest(unittest.TestCase):
         self.assertEqual(production_lines("a\nb\n#[cfg(test)]\nmod tests {}\n"), 2)
         self.assertEqual(production_lines("a\nb\n"), 2)
         self.assertEqual(production_lines("a\n    #[cfg(test)]\nb\n"), 3)
+        self.assertEqual(production_lines("a\n#[cfg(all(test, unix))]\nmod t {}\n"), 1)
+
+
+class ChildProcessTest(unittest.TestCase):
+    SPAWN_HELPER = "crates/impartus-core/src/process.rs"
+
+    def test_children_are_spawned_through_the_credential_scrubbing_helper(self):
+        for path, code in production_rust_sources():
+            if path == self.SPAWN_HELPER:
+                continue
+            with self.subTest(path=path):
+                self.assertNotRegex(
+                    code,
+                    r"Command::new\s*\(",
+                    f"{path} spawns a process directly; use impartus_core::process::command",
+                )
+
+    def test_helper_strips_both_login_variables(self):
+        helper = read(self.SPAWN_HELPER)
+        self.assertIn('["IMPARTUS_USERNAME", "IMPARTUS_PASSWORD"]', helper)
 
 
 class ConfigDocsTest(unittest.TestCase):

@@ -1671,8 +1671,8 @@ async fn play_supervised_ipc(
 }
 
 async fn play_legacy_mpv(stream: &mut PlaybackStream) -> Result<(), String> {
-    let mut child = tokio::process::Command::new("mpv")
-        .args(["--no-config", "--", &stream.master_url])
+    let mut child = impartus_core::process::command("mpv")
+        .args(["--no-config", "--load-scripts=no", "--", &stream.master_url])
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())

@@ -23,7 +23,6 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 use url::Url;
@@ -90,7 +89,7 @@ pub fn gstreamer_supports_aac() -> bool {
     {
         static HAS_AAC: LazyLock<bool> = LazyLock::new(|| {
             ["avdec_aac", "faad", "fdkaacdec"].iter().any(|plugin| {
-                std::process::Command::new("gst-inspect-1.0")
+                crate::process::blocking_command("gst-inspect-1.0")
                     .arg(plugin)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -106,7 +105,7 @@ pub fn gstreamer_supports_aac() -> bool {
 
 fn ffmpeg_available() -> bool {
     static HAS_FFMPEG: LazyLock<bool> = LazyLock::new(|| {
-        std::process::Command::new("ffmpeg")
+        crate::process::blocking_command("ffmpeg")
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -927,9 +926,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 async fn transcode_ts_audio_to_mp3(ffmpeg_bin: &Path, input: Vec<u8>) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
 
-    let mut child = Command::new(ffmpeg_bin)
-        .env_remove("IMPARTUS_USERNAME")
-        .env_remove("IMPARTUS_PASSWORD")
+    let mut child = crate::process::command(ffmpeg_bin)
         .args([
             "-hide_banner",
             "-loglevel",
