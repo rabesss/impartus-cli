@@ -42,7 +42,9 @@ class DockerfileTest(unittest.TestCase):
         self.assertIn('IMPARTUS_BUILD_DATE="$BUILD_DATE"', self.dockerfile)
 
     def test_runtime_upgrades_every_base_package(self):
-        runtime = self.dockerfile[RUNTIME_STAGE.search(self.dockerfile).end():]
+        match = RUNTIME_STAGE.search(self.dockerfile)
+        self.assertIsNotNone(match, "runtime base must be a dated debian slim tag plus digest")
+        runtime = self.dockerfile[match.end():]
         self.assertRegex(runtime, r"apt-get update && \\\s+DEBIAN_FRONTEND=noninteractive apt-get upgrade -y")
 
     def test_runtime_is_non_root(self):
