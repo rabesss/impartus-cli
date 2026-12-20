@@ -1,6 +1,6 @@
 //! Bounded concurrent HLS chunk downloader + in-place AES-CBC decryptor
 //! with resumable workspaces, typed progress events for Rune GUI / CLI NDJSON,
-//! Go-parity output planning (`LEC 001 ...`), and atomic `.part` FFmpeg publication.
+//! output planning (`LEC 001 ...`), and atomic `.part` FFmpeg publication.
 
 use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt, TryStreamExt};
@@ -68,7 +68,7 @@ pub enum DownloadEvent {
     },
 }
 
-/// Planned or materialized output files for a lecture download (matching Go `JoinResult`).
+/// Planned or materialized output files for a lecture download.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JoinResult {
     pub left_output: Option<PathBuf>,
@@ -145,7 +145,7 @@ pub struct DownloadLectureResult {
     pub manifest: Manifest,
 }
 
-/// Strips path separators and applies final component sanitization matching Go `sanitizeFilename`.
+/// Strips path separators and applies final component sanitization.
 pub fn sanitize_filename(raw: &str) -> String {
     let replaced = raw.replace(['/', '\\', '\0'], "_").trim().to_string();
     let base = Path::new(&replaced)
@@ -179,7 +179,7 @@ pub fn output_filename(base: &str, view: View, container: &str) -> String {
     format!("{base}{suffix}.{container}")
 }
 
-/// Maps an audio format enum to its output file container (Go parity: `aac -> m4a`).
+/// Maps an audio format enum to its output file container (`aac -> m4a`).
 pub fn audio_container(format: AudioFormat) -> &'static str {
     match format {
         AudioFormat::Mp3 => "mp3",
@@ -248,7 +248,7 @@ pub fn validate_output_path(base_dir: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Plans exact final output paths and containers before starting media work (Go `PlanJoinResult`).
+/// Plans exact final output paths and containers before starting media work.
 pub fn plan_join_result(cfg: &Config, playlist: &ParsedPlaylist) -> Result<JoinResult> {
     if cfg.download_location.as_os_str().is_empty() {
         return Err(Error::InvalidConfig("downloadLocation is required".into()));
@@ -795,8 +795,7 @@ fn open_lecture_workspace(
     let base = &cfg.temp_dir_location;
     std_fs::create_dir_all(base)?;
     let fingerprint = resume_fingerprint(playlist, views, quality, audio_format);
-    // Namespaced so the unchanged Go downloader's sweeper never treats these
-    // workspaces as its own (and vice versa).
+    // The `.rust-` prefix keeps these apart from workspaces left by older releases.
     let name = format!(
         ".rust-lecture-{}-resume-{}",
         playlist.id,

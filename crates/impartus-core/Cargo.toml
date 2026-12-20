@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "TUI-free Impartus API client, HLS/AES-CBC downloader, and SQLite lecture library for CLI and Rune GUI consumers."
+description = "Impartus API client, HLS/AES-CBC downloader, and SQLite lecture library for CLI and Rune GUI consumers."
 
 [dependencies]
 aes = { version = "0.9", features = ["zeroize"] }

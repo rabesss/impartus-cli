@@ -1,5 +1,4 @@
-//! Deterministic `--json` envelope schemas and global `--json` flag stripping
-//! matching `internal/cli/cli_json.go`.
+//! Deterministic `--json` envelope schemas and global `--json` flag stripping.
 
 use clap::CommandFactory;
 use impartus_core::events::scrub_text;

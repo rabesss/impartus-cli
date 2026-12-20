@@ -125,7 +125,7 @@ pub struct Lecture {
 }
 
 // The live API sends null when a description is absent. Keep the normalized
-// empty-string representation used by Go and the CLI's JSON consumers.
+// empty-string representation the CLI's JSON consumers expect.
 fn deserialize_nullable_description<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<String, D::Error> {
@@ -180,7 +180,7 @@ impl std::fmt::Debug for ParsedPlaylist {
     }
 }
 
-/// 1-based inclusive range selection in chronological order (matching Go `Lectures.SelectForDownload`).
+/// 1-based inclusive range selection in chronological order.
 pub fn select_for_download(
     lectures: &[Lecture],
     start: Option<usize>,
@@ -214,7 +214,7 @@ pub fn select_for_download(
     Ok((selected, filtered))
 }
 
-/// Exact TTID selection scoped to `(subject_id, session_id)` matching Go `SelectForDownloadTTIDInScope`.
+/// Exact TTID selection scoped to `(subject_id, session_id)`.
 pub fn select_for_download_ttid_in_scope(
     lectures: &[Lecture],
     ttid: i64,

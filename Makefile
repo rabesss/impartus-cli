@@ -7,17 +7,22 @@ PYTHON ?= python3
 
 help:
 	@echo "Targets:"
-	@echo "  build          Debug build of the impartus CLI"
-	@echo "  build-release  Release build of the impartus CLI (target/release/impartus)"
-	@echo "  build-gui      Release build of the native GUI (gui/target/release/impartus-gui)"
-	@echo "  config-init    Create or secure $(CONFIG_FILE) (mode 0600)"
-	@echo "  test           cargo test for the CLI and core, default and all features"
-	@echo "  test-gui       cargo test for the GUI workspace"
-	@echo "  lint           cargo fmt --check and clippy for the CLI and core"
-	@echo "  lint-gui       cargo fmt --check and clippy for the GUI workspace"
-	@echo "  policy         Repository policy tests (needs PyYAML)"
-	@echo "  run-api        Start the loopback API server on port 8080"
-	@echo "  security       gitleaks, cargo-audit, cargo-deny and trivy, when installed"
+	@echo "  build               Debug build of the impartus CLI"
+	@echo "  build-release       Release build of the impartus CLI (target/release/impartus)"
+	@echo "  build-gui           Release build of the native GUI (gui/target/release/impartus-gui)"
+	@echo "  install             cargo install the impartus CLI"
+	@echo "  config-init         Create or secure $(CONFIG_FILE) (mode 0600)"
+	@echo "  test                cargo test for the CLI and core, default and all features"
+	@echo "  test-gui            cargo test for the GUI workspace"
+	@echo "  lint                cargo fmt --check and clippy for the CLI and core"
+	@echo "  lint-gui            cargo fmt --check and clippy for the GUI workspace"
+	@echo "  fmt                 cargo fmt for both workspaces"
+	@echo "  policy              Repository policy tests (needs PyYAML)"
+	@echo "  run-api             Start the loopback API server on port 8080"
+	@echo "  security            gitleaks, cargo-audit, cargo-deny and trivy, when installed"
+	@echo "  pre-commit-install  Install the pre-commit hooks"
+	@echo "  pre-commit          Run the pre-commit hooks on every file"
+	@echo "  clean               cargo clean for both workspaces"
 
 build:
 	$(CARGO) build --locked -p impartus-cli --features server
@@ -61,8 +66,8 @@ lint-gui:
 policy:
 	$(PYTHON) -m unittest discover -s tests/policy -v
 
-run-api: build
-	./target/debug/impartus serve --port 8080
+run-api:
+	$(CARGO) run --locked -p impartus-cli --features server -- serve --port 8080
 
 install:
 	$(CARGO) install --locked --path crates/impartus-cli --features server

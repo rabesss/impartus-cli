@@ -627,7 +627,7 @@ async fn read_json<T: serde::de::DeserializeOwned>(
 }
 
 /// Parses an HLS master playlist into `(quality, resolved_url)` entries.
-/// Supports both `#EXT-X-STREAM-INF:RESOLUTION=WxH` and Go-style URL-embedded `WxH`.
+/// Supports both `#EXT-X-STREAM-INF:RESOLUTION=WxH` and a `WxH` embedded in the variant URL.
 pub fn parse_master_playlist(body: &str, base: &Url) -> Result<Vec<StreamInfo>> {
     let mut streams = Vec::new();
     let mut pending_quality: Option<String> = None;

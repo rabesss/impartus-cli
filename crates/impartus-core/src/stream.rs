@@ -1025,7 +1025,7 @@ async fn transcode_ts_audio_to_mp3(ffmpeg_bin: &Path, input: Vec<u8>) -> Result<
 }
 
 /// Stream-only playback resume checkpoint persisted outside SQLite `library.db`
-/// so schema `user_version = 1` remains 100% compatible with the Go binary.
+/// so the `library.db` schema stays at `user_version = 1`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamProgressEntry {

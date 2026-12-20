@@ -47,7 +47,7 @@ pub fn default_state_dir() -> PathBuf {
     PathBuf::from(".impartus-state")
 }
 
-/// Default SQLite library path matching Go's `internal/library/db.go`.
+/// Default SQLite library path.
 pub fn default_library_path() -> PathBuf {
     default_state_dir().join("library.db")
 }
@@ -411,7 +411,7 @@ impl Config {
         }
     }
 
-    /// Fills empty/zero fields with Go-parity defaults and normalizes view aliases.
+    /// Fills empty/zero fields with defaults and normalizes view aliases.
     pub fn apply_defaults(&mut self) {
         if self.temp_dir_location.as_os_str().is_empty() {
             self.temp_dir_location = PathBuf::from("./temp");
@@ -528,7 +528,7 @@ impl Config {
         if let Some(v) = lookup("IMPARTUS_TOKEN_CACHE") {
             self.token_cache_path = PathBuf::from(v);
         }
-        // Match Go precedence: IMPARTUS_TEMP_DIR first, IMPARTUS_TEMP_DIR_LOCATION overrides it.
+        // IMPARTUS_TEMP_DIR applies first; IMPARTUS_TEMP_DIR_LOCATION overrides it.
         if let Some(v) = lookup("IMPARTUS_TEMP_DIR") {
             self.temp_dir_location = PathBuf::from(v);
         }

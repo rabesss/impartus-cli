@@ -173,3 +173,14 @@ class ToolInstallTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LabelSyncTest(unittest.TestCase):
+    def test_label_sync_never_deletes_labels(self):
+        # Labels still on old issues (and ones automation adds) must survive a
+        # sync even when .github/labels.yml does not list them.
+        (sync,) = [
+            step for step in workflow("labels.yml")["jobs"]["sync-labels"]["steps"]
+            if "ghaction-github-labeler" in step.get("uses", "")
+        ]
+        self.assertIs(sync["with"]["skip-delete"], True)

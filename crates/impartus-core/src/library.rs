@@ -1,5 +1,5 @@
 //! SQLite local lecture library backed by bundled native SQLite (`rusqlite`).
-//! 100% schema-compatible with `internal/library/migrations/001_initial.sql`,
+//! Schema in `migrations/001_initial.sql`, compatible with existing libraries,
 //! using UTC nanosecond `Z` timestamps and `TransactionBehavior::Immediate`.
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -53,7 +53,7 @@ pub struct PlaybackState {
     pub last_played_at: String,
 }
 
-/// Go's library JSON distinguishes the latest manifest from all recorded paths.
+/// The library JSON distinguishes the latest manifest from all recorded paths.
 #[derive(Debug, Serialize)]
 pub struct ArtifactRecord {
     pub manifest: Manifest,
@@ -289,8 +289,7 @@ impl ExpectedArtifact {
         Ok((self, logical_artifact_id))
     }
 
-    /// Rebuilds and validates the manifest from outputs that already exist on disk,
-    /// matching `ExpectedArtifact.buildManifest` in `internal/library/jobs.go`.
+    /// Rebuilds and validates the manifest from outputs that already exist on disk.
     /// Recovery performs no network work and re-verifies container signatures.
     pub(crate) fn build_manifest(&self) -> Result<Manifest> {
         let mut files = Vec::with_capacity(self.files.len());
@@ -456,7 +455,7 @@ impl Library {
         Ok(Self { conn })
     }
 
-    /// Runs integrity and pragma verification matching `internal/library/check.go`.
+    /// Runs integrity and pragma verification.
     pub fn check(&self) -> Result<()> {
         let mode: String = self
             .conn
@@ -780,8 +779,8 @@ impl Library {
     }
 
     /// Coalesces one playback checkpoint. Older checkpoints are accepted as no-ops so
-    /// concurrent writers cannot regress resume state. As in Go's `RecordPlayback`,
-    /// allow at most five minutes of clock skew; repair older poisoned rows on write.
+    /// concurrent writers cannot regress resume state.
+    /// Allow at most five minutes of clock skew; repair older poisoned rows on write.
     pub fn upsert_playback(&mut self, state: &PlaybackState) -> Result<()> {
         let artifact_id = state.artifact_id.trim();
         if artifact_id.is_empty() {

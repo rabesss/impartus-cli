@@ -1,6 +1,5 @@
-//! Byte-for-byte compatible `impartus:v1:` artifact identity, container signature
-//! verification, Unix-hardened stable file opening, and manifest building matching
-//! `internal/artifact/id.go`, `container.go`, and `manifest.go`.
+//! `impartus:v1:` artifact identity, container signature verification,
+//! Unix-hardened stable file opening, and manifest building.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -32,7 +31,8 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// Produces the exact canonical binary representation used by the Go CLI.
+    /// Produces the canonical binary form. Recorded artifact IDs depend on it
+    /// staying byte-for-byte stable.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>> {
         for (name, val) in [
             ("instituteId", self.institute_id),

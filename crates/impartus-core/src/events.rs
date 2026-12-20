@@ -1,5 +1,4 @@
-//! Version-1 NDJSON event stream and boundary credential scrubbing
-//! matching `internal/events/events.go` and `internal/events/scrub.go`.
+//! Version-1 NDJSON event stream and boundary credential scrubbing.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

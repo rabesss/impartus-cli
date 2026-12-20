@@ -10,8 +10,8 @@ loopback HTTP API, and a native desktop GUI built on the same core library.
 
 ## Features
 
-- **Headless CLI**: every command can print one stable JSON envelope (`--json`)
-  for scripts and agents.
+- **Headless CLI**: every command except `play` can print one stable JSON
+  envelope (`--json`) for scripts and agents.
 - **Encrypted HLS downloads**: AES-128 segment decryption, multi-view joins,
   audio-only extraction, and resumable chunk downloads.
 - **Durable watch**: polls configured courses and commits completed artifacts
@@ -47,9 +47,9 @@ Windows is not supported yet: private library state, scratch cleanup and
 player IPC are Unix-only and fail closed elsewhere, so there are no Windows
 release archives. CI still builds and tests the workspace on Windows.
 
-Release binaries and the container image are built with the `server` feature,
-so `impartus serve` works. A plain `cargo build` leaves it out; add
-`--features server` to include it.
+Release binaries, the container image and every `make` build include the
+`server` feature, so `impartus serve` works. A plain `cargo build` leaves it
+out; add `--features server` to include it.
 
 ### Requirements
 
@@ -80,16 +80,19 @@ The image runs as the non-root `impartus` user, so bind-mounted `downloads` and
 
 ### Configuration
 
+Commands read `--config-path <path>` when given, otherwise `./config.json`,
+otherwise `$XDG_CONFIG_HOME/impartus/config.json` (or
+`~/.config/impartus/config.json`). `IMPARTUS_*` environment variables override
+the file.
+
 1. Create a private configuration file:
 
 ```bash
 make config-init
 ```
 
-This copies the sample when `config.json` does not exist and sets owner-only
-permissions (`0600`). If the file already exists, the command only tightens its
-permissions and never overwrites your configuration. You can apply the same
-protection manually with `chmod 600 config.json`.
+This copies `sample.config.json` to `config.json` with owner-only permissions
+(`0600`). If `config.json` already exists, it only tightens the permissions.
 
 2. Edit `config.json` with your credentials:
 
@@ -111,61 +114,45 @@ protection manually with `chmod 600 config.json`.
 |-------|------|----------|---------|-------------|
 | `username` | string | Yes | - | Impartus username (email) |
 | `password` | string | Yes | - | Impartus password |
-| `baseUrl` | string | Yes | - | Impartus API base URL |
-| `mediaOrigins` | array of strings | No | `[]` | Additional exact HTTPS origins allowed for authenticated playlist/media requests; loopback HTTP is allowed for local testing |
-| `strictMediaOrigins` | bool | No | `false` | Refuse playlist, segment, key, slide and redirect requests to any origin other than `baseUrl` and `mediaOrigins` before they are sent. Off by default, so media on a CDN origin you have not listed keeps working: such an origin is contacted without the login. Turn it on once `mediaOrigins` lists every CDN your lectures use. A refusal names the origin to add (see [Strict media origins](#strict-media-origins)) |
+| `baseUrl` | string | Yes | - | Impartus API base URL: absolute HTTPS (loopback HTTP is allowed for local testing), no query or fragment |
+| `mediaOrigins` | array of strings | No | `[]` | Additional exact origins (no path, query or fragment) allowed for authenticated playlist and media requests; remote origins must use HTTPS |
+| `strictMediaOrigins` | bool | No | `false` | Refuse requests to any origin other than `baseUrl` and `mediaOrigins` before they are sent (see [Strict media origins](#strict-media-origins)) |
 | `quality` | string | No | `"720"` | Video quality: `144`, `450`, `720` |
 | `views` | string | No | `"both"` | Views: `left`, `right`, `both`, `first`, `second` |
 | `downloadLocation` | string | No | `"./downloads"` | Output directory |
-| `tokenCachePath` | string | No | `".token"` | Private bearer-token cache path; `IMPARTUS_TOKEN_CACHE` overrides it |
-| `tempDirLocation` | string | No | `"./temp"` | Temporary directory; failed downloads keep finished chunks here so a rerun resumes them (see [Resuming failed downloads](#resuming-failed-downloads)) |
-| `slides` | bool | No | `false` | Not used yet: accepted so existing configs keep loading. Was: download slides alongside video |
+| `tokenCachePath` | string | No | `".token"` | Private bearer-token cache path |
+| `tempDirLocation` | string | No | `"./temp"` | Temporary directory; failed downloads keep finished chunks here so a rerun resumes them |
 | `audioOnly` | bool | No | `false` | Download audio only |
 | `audioFormat` | string | No | `"mp3"` | Audio format: `mp3`, `m4a`, `aac`, `opus` |
-| `numWorkers` | int | No | `5` | Not used yet: accepted so existing configs keep loading. Lectures download one at a time; `downloadWorkersPerLecture` bounds segment concurrency (1-50) |
-| `rateLimit` | float | No | `100` | Media request rate for playlists, segments and keys, including retries (0.1-100 req/sec) |
-| `apiRateLimit` | float | No | `2` | Sign-in, token check, course and lecture list request rate (0.1-20 req/sec) |
-| `enablePipeline` | bool | No | `true` | Not used yet: accepted so existing configs keep loading. Downloads always use the bounded concurrent path |
-| `downloadWorkersPerLecture` | int | No | `12` | Download workers per lecture (1-12) |
-| `decryptWorkersPerLecture` | int | No | `4` | Not used yet: accepted so existing configs keep loading. Segments are decrypted as they arrive (1-10) |
-| `httpTimeout` | string | No | `"10m"` | Timeout for the shared upstream HTTP client, including login, API, playlist, and media requests (30s-60m) |
-| `retryBudget` | string | No | `"3m"` | How long one media chunk, stream info, playlist or key request keeps retrying transient failures (5xx including 516, 408, 429, timeouts, connection resets) with jittered exponential backoff (0s-30m; `0s` disables retries). Only the time spent waiting between attempts counts against the budget; each attempt is bounded separately by `httpTimeout`, so a timed-out request can still be retried. Playback key requests cap the budget at 15s. 401 and other 4xx responses are never retried |
-| `enableJitter` | bool | No | `true` | Add up to 250ms of random delay before API requests and randomize retry backoff |
 | `skipNoAudio` | bool | No | `false` | Skip lectures with no audio track |
-| `listenAddr` | string | No | `"127.0.0.1"` | Not used yet: accepted so existing configs keep loading. `impartus serve` always binds 127.0.0.1 |
-| `allowRemoteAccess` | bool | No | `false` | Not used yet: accepted so existing configs keep loading. The server is never exposed beyond loopback |
-| `progressTracking` | object | No | see below | Not used yet: accepted so existing configs keep loading. Values are still validated |
-| `watch` | object | No | disabled | Generic durable lecture auto-download configuration |
+| `rateLimit` | float | No | `100` | Media request rate for playlists, segments and keys, retries included (0.1-100 req/s) |
+| `apiRateLimit` | float | No | `2` | Sign-in, token check, course and lecture list request rate (0.1-20 req/s) |
+| `downloadWorkersPerLecture` | int | No | `12` | Concurrent segment downloads per lecture (1-12); lectures download one at a time |
+| `httpTimeout` | string | No | `"10m"` | Per-request timeout for login, API, playlist and media requests (30s-60m) |
+| `retryBudget` | string | No | `"3m"` | Total backoff time one media chunk, stream info, playlist or key request may spend retrying 408, 429, 5xx, timeouts and connection resets (0s-30m; `0s` disables retries). Playback key requests cap it at 15s. Other 4xx responses are never retried |
+| `enableJitter` | bool | No | `true` | Add up to 250ms of random delay before API requests and randomize retry backoff |
+| `watch` | object | No | disabled | Durable watch settings (see [Watch options](#watch-options)) |
+| `slides` | bool | No | `false` | Not used yet; accepted so existing configs keep loading |
+| `numWorkers` | int | No | `5` | Not used yet; accepted and validated (1-50) |
+| `enablePipeline` | bool | No | `true` | Not used yet; accepted so existing configs keep loading |
+| `decryptWorkersPerLecture` | int | No | `4` | Not used yet; accepted and validated (1-10) |
+| `listenAddr` | string | No | `"127.0.0.1"` | Not used yet: `impartus serve` always binds 127.0.0.1. A non-loopback value is rejected unless `allowRemoteAccess` is `true` |
+| `allowRemoteAccess` | bool | No | `false` | Not used yet; the server is never exposed beyond loopback |
+| `progressTracking` | object | No | disabled | Not used yet; the CLI draws no progress bars. `updateInterval` (500ms-10s) and `speedWindowSize` (3-30) are still validated |
 
 On Unix the token cache is written through a mode-0600 temporary file and an
-atomic same-directory rename, and read through a no-follow descriptor. A cache
-with group or other permission bits, or a symlinked cache, is ignored and
-rewritten after the next successful sign-in; point `tokenCachePath` or
-`IMPARTUS_TOKEN_CACHE` directly at the regular target file. Windows builds do
-not write a token cache: until the cache gets an owner-only DACL, the session
-stays in memory and each command signs in again.
+atomic rename, and read through a no-follow descriptor. A cache with group or
+other permission bits, or a symlinked cache, is ignored and rewritten after the
+next sign-in. Windows builds keep the session in memory and sign in for each
+command.
 
-For practical tuning profiles, failure symptoms, and a safe way to benchmark
-your connection, see [Download performance tuning](docs/download-performance.md).
-
-#### Progress tracking options
-
-The Rust CLI does not draw progress bars yet. These fields are validated so a
-bad value is still reported.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | bool | `false` | Enable all progress bars in human-readable mode; JSON mode remains quiet |
-| `showSpeed` | bool | `false` | Include download speed in the aggregate progress status |
-| `showETA` | bool | `false` | Include estimated time remaining in the aggregate progress status |
-| `updateInterval` | string | `"2s"` | Speed-sampling interval (500ms-10s) |
-| `speedWindowSize` | int | `10` | Number of samples used for the speed moving average (3-30) |
+For tuning profiles and failure symptoms, see
+[Download performance tuning](docs/download-performance.md).
 
 #### Watch options
 
-The watcher owns Impartus polling and completed local artifacts only. Configure
-one or more course targets; downstream tools consume the committed manifest or
-the NDJSON event stream independently.
+The watcher polls Impartus and commits completed local artifacts. Downstream
+tools consume the committed manifest or the NDJSON event stream.
 
 ```json
 {
@@ -186,94 +173,77 @@ the NDJSON event stream independently.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `false` | Validate and enable configured watch targets |
-| `pollInterval` | string | `"5m"` | Delay between cycles, from 5 minutes to 24 hours |
-| `maxLecturesPerCycle` | int | `3` | Global new-lecture budget across all targets |
-| `maxRetries` | int | `3` | Playlist/download attempts with bounded backoff |
-| `targets` | array | none | Unique `subjectId`/`sessionId` pairs with optional display labels |
+| `enabled` | bool | `false` | Validate the watch block on every command; `impartus watch` always validates it |
+| `pollInterval` | string | `"5m"` | Delay between cycles (5m-24h) |
+| `maxLecturesPerCycle` | int | `3` | New-lecture budget shared by all targets |
+| `maxRetries` | int | `3` | Playlist and download attempts with bounded backoff |
+| `targets` | array | none | Unique positive `subjectId`/`sessionId` pairs with optional labels; at least one is required |
 | `quality` | string | `"144"` | Watch download quality |
 | `views` | string | `"left"` | Watch view selection: `left`, `right`, or `both` |
 | `audioFormat` | string | `"mp3"` | Watch audio output: `mp3`, `m4a`, `aac`, or `opus` |
 
 Watch downloads are always audio-only and skip lectures marked as having no
-audio. There are no remote-provider credentials or routing fields in this
-configuration.
+audio.
 
 #### Environment variables
 
-Only the settings listed below have environment-variable overrides. Settings absent from this table must be configured in JSON.
+Only these settings have environment overrides. Booleans accept `true`/`false`
+and `1`/`0`.
 
-| Environment variable | Config field | Notes |
-|----------------------|--------------|-------|
-| `IMPARTUS_USERNAME` | `username` | Required unless supplied in JSON |
-| `IMPARTUS_PASSWORD` | `password` | Required unless supplied in JSON |
-| `IMPARTUS_BASE_URL` | `baseUrl` | Required unless supplied in JSON |
-| `IMPARTUS_MEDIA_ORIGINS` | `mediaOrigins` | Comma-separated exact origins; remote origins must use HTTPS |
-| `IMPARTUS_STRICT_MEDIA_ORIGINS` | `strictMediaOrigins` | Boolean |
-| `IMPARTUS_QUALITY` | `quality` | `144`, `450`, or `720` |
-| `IMPARTUS_VIEWS` | `views` | `left`, `right`, `both`, `first`, or `second` |
-| `IMPARTUS_DOWNLOAD_LOCATION` | `downloadLocation` | Output directory |
-| `IMPARTUS_TOKEN_CACHE` | `tokenCachePath` | Private bearer-token cache path; defaults to legacy `.token` |
-| `IMPARTUS_TEMP_DIR` | `tempDirLocation` | Temporary directory |
-| `IMPARTUS_TEMP_DIR_LOCATION` | `tempDirLocation` | Compatibility alias for the shorter temporary-directory variable |
-| `IMPARTUS_AUDIO_FORMAT` | `audioFormat` | `mp3`, `m4a`, `aac`, or `opus` |
-| `IMPARTUS_HTTP_TIMEOUT` | `httpTimeout` | Duration between 30s and 60m (for example `90s`, `10m`) |
-| `IMPARTUS_RETRY_BUDGET` | `retryBudget` | Duration between 0s and 30m |
-| `IMPARTUS_LISTEN_ADDR` | `listenAddr` | Non-loopback values also require remote-access opt-in |
-| `IMPARTUS_AUDIO_ONLY` | `audioOnly` | Boolean |
-| `IMPARTUS_SLIDES` | `slides` | Boolean |
-| `IMPARTUS_SKIP_NO_AUDIO` | `skipNoAudio` | Boolean |
-| `IMPARTUS_ALLOW_REMOTE_ACCESS` | `allowRemoteAccess` | Boolean |
-| `IMPARTUS_ENABLE_PIPELINE` | `enablePipeline` | Boolean; `false` preserves the legacy serial path |
-| `IMPARTUS_ENABLE_JITTER` | `enableJitter` | Boolean |
-| `IMPARTUS_PROGRESS_TRACKING_ENABLED` | `progressTracking.enabled` | Boolean; controls all progress bars |
-| `IMPARTUS_NUM_WORKERS` | `numWorkers` | Integer from 1-50 |
-| `IMPARTUS_RATE_LIMIT` | `rateLimit` | Number from 0.1-100 |
-| `IMPARTUS_API_RATE_LIMIT` | `apiRateLimit` | Number from 0.1-20 |
-| `IMPARTUS_WATCH_ENABLED` | `watch.enabled` | Boolean |
-| `IMPARTUS_WATCH_POLL_INTERVAL` | `watch.pollInterval` | Duration from 5m to 24h |
-| `IMPARTUS_WATCH_MAX_LECTURES_PER_CYCLE` | `watch.maxLecturesPerCycle` | Positive integer |
-| `IMPARTUS_WATCH_MAX_RETRIES` | `watch.maxRetries` | Positive integer |
-| `IMPARTUS_WATCH_QUALITY` | `watch.quality` | `144`, `450`, or `720` |
-| `IMPARTUS_WATCH_VIEWS` | `watch.views` | `left`, `right`, or `both` |
-| `IMPARTUS_WATCH_AUDIO_FORMAT` | `watch.audioFormat` | `mp3`, `m4a`, `aac`, or `opus` |
+| Environment variable | Config field |
+|----------------------|--------------|
+| `IMPARTUS_USERNAME` | `username` |
+| `IMPARTUS_PASSWORD` | `password` |
+| `IMPARTUS_BASE_URL` | `baseUrl` |
+| `IMPARTUS_MEDIA_ORIGINS` | `mediaOrigins` (comma-separated) |
+| `IMPARTUS_STRICT_MEDIA_ORIGINS` | `strictMediaOrigins` |
+| `IMPARTUS_QUALITY` | `quality` |
+| `IMPARTUS_VIEWS` | `views` |
+| `IMPARTUS_DOWNLOAD_LOCATION` | `downloadLocation` |
+| `IMPARTUS_TOKEN_CACHE` | `tokenCachePath` |
+| `IMPARTUS_TEMP_DIR` | `tempDirLocation` |
+| `IMPARTUS_TEMP_DIR_LOCATION` | `tempDirLocation` (wins over `IMPARTUS_TEMP_DIR`) |
+| `IMPARTUS_AUDIO_ONLY` | `audioOnly` |
+| `IMPARTUS_AUDIO_FORMAT` | `audioFormat` |
+| `IMPARTUS_SKIP_NO_AUDIO` | `skipNoAudio` |
+| `IMPARTUS_RATE_LIMIT` | `rateLimit` |
+| `IMPARTUS_API_RATE_LIMIT` | `apiRateLimit` |
+| `IMPARTUS_HTTP_TIMEOUT` | `httpTimeout` |
+| `IMPARTUS_RETRY_BUDGET` | `retryBudget` |
+| `IMPARTUS_ENABLE_JITTER` | `enableJitter` |
+| `IMPARTUS_SLIDES` | `slides` (not used yet) |
+| `IMPARTUS_NUM_WORKERS` | `numWorkers` (not used yet) |
+| `IMPARTUS_ENABLE_PIPELINE` | `enablePipeline` (not used yet) |
+| `IMPARTUS_LISTEN_ADDR` | `listenAddr` (not used yet) |
+| `IMPARTUS_ALLOW_REMOTE_ACCESS` | `allowRemoteAccess` (not used yet) |
+| `IMPARTUS_PROGRESS_TRACKING_ENABLED` | `progressTracking.enabled` (not used yet) |
+| `IMPARTUS_WATCH_ENABLED` | `watch.enabled` |
+| `IMPARTUS_WATCH_POLL_INTERVAL` | `watch.pollInterval` |
+| `IMPARTUS_WATCH_MAX_LECTURES_PER_CYCLE` | `watch.maxLecturesPerCycle` |
+| `IMPARTUS_WATCH_MAX_RETRIES` | `watch.maxRetries` |
+| `IMPARTUS_WATCH_QUALITY` | `watch.quality` |
+| `IMPARTUS_WATCH_VIEWS` | `watch.views` |
+| `IMPARTUS_WATCH_AUDIO_FORMAT` | `watch.audioFormat` |
 
 #### Strict media origins
 
-By default, a media request whose URL names an origin outside `baseUrl` and
-`mediaOrigins` is still sent, but without the login (the bearer token is
-withheld). Public CDN segments keep working, and a 401 or 403 from such an
-origin is reported as "not in mediaOrigins" rather than as a login failure. A
-redirect from a listed origin to an unlisted one is already refused by default,
-with a generic error.
+By default, a media request to an origin outside `baseUrl` and `mediaOrigins`
+is still sent, but without the bearer token. Public CDN segments keep working,
+and a 401 or 403 from such an origin is reported as "not in mediaOrigins"
+rather than as a login failure. A redirect from a listed origin to an unlisted
+one is always refused.
 
 Set `strictMediaOrigins: true` (or `IMPARTUS_STRICT_MEDIA_ORIGINS=true`) to
-refuse requests to unlisted origins before anything is sent. Refused requests
-and redirects then return an error that names only the refused
-`scheme://host[:port]`, for example:
+refuse requests to unlisted origins before anything is sent. The error names
+only the refused `scheme://host[:port]`:
 
 ```text
 media origin https://cdn.example.com is not in mediaOrigins (IMPARTUS_MEDIA_ORIGINS); strictMediaOrigins refused the request before it was sent
 ```
 
-If the refused origin looks like it contains the login token, the error leaves
-the origin out and says it was withheld; it is still the same strict refusal.
-
-Add that origin to `mediaOrigins` if you trust it. The option is off by default
-because lectures whose playlists name a CDN not yet listed in `mediaOrigins`
-would otherwise stop downloading.
-
-#### Validation rules
-
-- `username` and `password` are required
-- `baseUrl` must be an absolute HTTP(S) URL without query or fragment; remote HTTP is rejected (loopback HTTP is allowed for local testing)
-- `mediaOrigins` entries must be exact HTTP(S) origins without paths, query, or fragments; remote entries must use HTTPS
-- `quality` must be one of: `144`, `450`, `720`
-- `views` must be one of: `left`, `right`, `both`, `first`, `second`
-- `numWorkers` must be between 1-50
-- `rateLimit` must be between 0.1-100
-- `httpTimeout` must be between 30s-60m
-- `retryBudget` must be between 0s-30m
+If the origin looks like it contains the login token, the error withholds it.
+Add the origin to `mediaOrigins` if you trust it. Strict mode is off by default
+because lectures whose playlists name an unlisted CDN would stop downloading.
 
 ## CLI usage
 
@@ -291,9 +261,10 @@ impartus <command> [flags]
   serve      impartus serve [--port <1-65535>] [--json]
 ```
 
-`impartus <command> --help` lists each command's flags. Every command accepts
-`--config-path <path>` where it reads configuration, and `--json` for one
-machine-readable envelope on stdout.
+`impartus <command> --help` lists each command's flags. `courses`, `lectures`,
+`download`, `watch`, `play` and `doctor` accept `--config-path <path>`.
+`--json` prints one machine-readable envelope on stdout; `play` does not
+support it.
 
 ### Download and play flags
 
@@ -308,7 +279,7 @@ machine-readable envelope on stdout.
 | `--audio-only`, `--format <mp3\|m4a\|aac\|opus>` | Audio extraction (`download`) |
 | `-o, --output <dir>` | Output directory (`download`) |
 | `--skip-no-audio`, `--include-noaudio` | Skip or keep lectures without audio |
-| `--reuse-verified` | Reuse a verified local copy instead of downloading |
+| `--reuse-verified` | Reuse a verified local copy instead of downloading (`download`) |
 | `--events` | NDJSON lifecycle events on stdout (`download`) |
 | `--mpv-mode <ipc\|legacy>` | Player supervision mode (`play`) |
 | `--library-path <path>` | Library database location |
@@ -328,9 +299,9 @@ A failed or interrupted download keeps its finished chunks in
 ### Durable watch
 
 `impartus watch` reads `watch.targets`, or takes one target through
-`--subject/-s` and `--session/-S`. JSON mode, `--dry-run` and `--once` each run
-one cycle; otherwise the command sleeps for `watch.pollInterval` between cycles
-until it is signaled.
+`--subject/-s` and `--session/-S`. `--json`, `--once`, `--dry-run` and
+`--force` each run one cycle; otherwise the command sleeps for
+`watch.pollInterval` between cycles until it is signaled.
 
 | Flag | Description |
 |------|-------------|
@@ -341,10 +312,10 @@ until it is signaled.
 | `--dry-run` | Discover and report without media or job changes |
 | `--events` | Emit NDJSON lifecycle records to stdout |
 | `--force` | Redownload a present committed artifact for one cycle |
+| `--library-path` | Library database location |
 
-The per-cycle budget is shared across targets. A failed target is recorded but
-does not stop later targets. See [`docs/cli-events.md`](docs/cli-events.md) for
-the event stream contract.
+A failed target is recorded but does not stop later targets. See
+[`docs/cli-events.md`](docs/cli-events.md) for the event stream contract.
 
 ### Playback
 
@@ -353,16 +324,21 @@ disabled, verifies an owner-private IPC socket, and sends the tokenized
 loopback stream URL only over that socket. mpv runs without the account
 environment variables and is killed if the player session is dropped. The
 local HLS proxy accepts only its loopback Host and unguessable session paths.
-`legacy` keeps the older blocking launch as an explicit option; an IPC failure
-never falls back to it.
+`legacy` is an explicit blocking launch; an IPC failure never falls back to it.
 
 ### Local lecture library
 
-Completed artifacts, their files, playback resume state and watch jobs live in
+Completed artifacts, their files and watch jobs live in
 `$XDG_STATE_HOME/impartus/library.db` (or `~/.local/state/impartus/library.db`).
-On Unix the directory is mode `0700` and the database `0600`. The store uses
-WAL, foreign keys and forward-only migrations. `library verify` checks file
-type and size without deleting anything; `--hash` also rechecks SHA-256.
+`impartus play` keeps resume positions in `stream-progress.json` in the same
+directory and mirrors them into the library for downloaded lectures. On Unix
+the directory is mode `0700` and its files `0600`. The store uses WAL, foreign
+keys and forward-only migrations.
+
+`library verify [artifact-id]` checks every recorded file's type and size
+without deleting anything. `--container` also checks the container signature,
+`--hash` rechecks SHA-256, and `--latest` checks the latest manifest instead
+of the stored file rows.
 
 ### Loopback API server
 
@@ -370,8 +346,9 @@ type and size without deleting anything; `--hash` also rechecks SHA-256.
 impartus serve --port 8080
 ```
 
-The server binds to loopback and rejects requests whose `Host` or `Origin` is
-not loopback. Routes:
+The server binds to 127.0.0.1 and rejects requests whose `Host` or `Origin` is
+not loopback. `serve --json` validates the configuration and exits without
+serving. Routes:
 
 | Route | Description |
 |-------|-------------|
@@ -386,8 +363,8 @@ make build-gui            # gui/target/release/impartus-gui
 ```
 
 The GUI is a separate Cargo workspace because Rune pins patched windowing and
-graphics crates. It is checked in CI (fmt, clippy, tests) but is not yet part
-of the release archives.
+graphics crates. CI checks it (fmt, clippy, tests), but it is not part of the
+release archives yet.
 
 ## Development
 
@@ -396,6 +373,8 @@ make lint test            # CLI and core
 make lint-gui test-gui    # GUI workspace
 make policy               # repository policy tests (Python 3 with PyYAML)
 make security             # gitleaks, cargo-audit, cargo-deny and trivy, if installed
+make run-api              # loopback API server on port 8080
+make help                 # every target
 ```
 
 | Path | Contents |
@@ -405,9 +384,7 @@ make security             # gitleaks, cargo-audit, cargo-deny and trivy, if inst
 | `gui/impartus-gui` | Native Rune desktop app |
 | `tests/policy` | Checks on workflows, the Dockerfile, release config and repository hygiene |
 
-CI runs fmt, clippy and tests (default and all features), a Windows test job,
-the GUI checks, a container build with an ffmpeg smoke test, and the policy
-tests. See [Contributing](CONTRIBUTING.md) for local checks and the
+See [Contributing](CONTRIBUTING.md) for local checks and the
 [review contract](REVIEW.md) for how to report findings.
 
 ## Documentation

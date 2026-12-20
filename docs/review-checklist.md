@@ -1,14 +1,10 @@
 # Review Checklist
 
-This is the enforced review rubric for `impartus-cli`. Every PR must be checked
-against it. It replaces the previously committed (now gitignored) bot-specific
-configs with a single, enforceable, in-repo contract. Bot-specific YAML may stay
-local, but **policy lives in git**.
+This is the review rubric for `impartus-cli`. Every PR is checked against it,
+whichever human or bot reviews it.
 
 Reviewers should block a PR that fails any **BLOCKER** item. **SHOULD** items are
 strongly recommended; raise them but do not block on minor cases.
-
----
 
 ## Security (all BLOCKER)
 
@@ -28,13 +24,14 @@ strongly recommended; raise them but do not block on minor cases.
   `Host` or `Origin` is not loopback.
 - **Unauthenticated endpoints reveal nothing useful.** `/api/v1/health` returns
   only status and version, never which credentials are set.
-- **Subprocesses get argv arrays and no credentials.** ffmpeg and mpv are run
-  with `tokio::process::Command` and discrete args, never a shell, with
-  `IMPARTUS_USERNAME`/`IMPARTUS_PASSWORD` removed from their environment, and
-  are killed when dropped.
+- **Subprocesses get argv arrays and no credentials.** ffmpeg and mpv are
+  spawned through `impartus_core::process` with discrete args, never a shell,
+  with `IMPARTUS_USERNAME`/`IMPARTUS_PASSWORD` removed from their environment,
+  and are killed when dropped.
 - **Media origin policy holds.** The session token is never sent to an origin
   outside `baseUrl` and `mediaOrigins`, and response bodies are read against a
-  size cap. `tests/media_fetch.rs` must keep covering any change here.
+  size cap. `crates/impartus-core/tests/media_fetch.rs` must keep covering any
+  change here.
 
 ## Architecture (SHOULD)
 
@@ -56,9 +53,10 @@ strongly recommended; raise them but do not block on minor cases.
 
 ## Config field checklist
 
-`Config` uses `#[serde(rename_all = "camelCase")]`. A new operator-facing field
-must appear in `sample.config.json` and the README configuration table, and a
-new `IMPARTUS_*` override in the README environment table.
+`Config` uses `#[serde(rename_all = "camelCase")]`. A new field must appear in
+the README configuration table, and in `sample.config.json` once code reads it.
+A field no code reads is marked "Not used yet" in the README and stays out of
+the sample. A new `IMPARTUS_*` override goes in the README environment table.
 
 When adding or changing a config field, still review the judgment calls that
 tests cannot infer automatically: defaulting semantics (does an explicit zero

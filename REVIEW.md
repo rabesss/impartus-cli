@@ -25,10 +25,8 @@ Agents that open or update PRs in this repository must keep this section current
 - 2026-08-14: Pullfrog uses the organization-level Custom OAI connection with
   `glm-5.3`. Keep its endpoint and credentials in the Pullfrog console; do
   not add a Pullfrog OpenCode config or a repo-root `opencode.json`.
-- 2026-08-21: Windows credential files need a handle-based no-follow open and
-  a protected owner-private DACL before secret bytes are written. POSIX mode
-  arguments, `Chmod(0600)`, and a preceding `Lstat` do not prove those Windows
-  guarantees; require native tests for the platform-specific implementation.
-- 2026-12-20: The Rust port does not persist the token cache on Windows. Do not
-  add a Windows cache write without an owner-only protected DACL and native
-  tests, matching the 2026-08-21 rule above.
+- 2026-12-20: The Rust port keeps the session in memory on Windows and writes
+  no token cache there. A Windows credential write needs a handle-based
+  no-follow open and a protected owner-only DACL set before secret bytes are
+  written, with native tests. POSIX mode bits or a pre-open metadata check do
+  not prove those guarantees.

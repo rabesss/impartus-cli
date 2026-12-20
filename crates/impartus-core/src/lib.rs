@@ -1,6 +1,5 @@
-//! `impartus-core` owns all Impartus domain logic without any TUI, CLI, or GUI
-//! runtime dependencies. It exposes a clean library boundary for both a thin
-//! headless CLI binary and a separate `anomalyco/rune` native desktop GUI.
+//! `impartus-core` owns the Impartus domain logic with no CLI or GUI runtime
+//! dependencies. The `impartus` CLI and the Rune desktop GUI both build on it.
 
 pub mod artifact;
 pub mod client;

@@ -1,5 +1,5 @@
 //! In-place AES-128/192/256-CBC decryption with zero IV, Impartus 2-byte-strip + reverse
-//! key derivation, and Go-parity lenient PKCS7 unpadding (`internal/downloader/decrypt.go`).
+//! key derivation, and lenient PKCS7 unpadding.
 
 use aes::cipher::{BlockModeDecrypt, KeyIvInit};
 use zeroize::Zeroizing;
@@ -31,7 +31,7 @@ pub fn derive_decryption_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 /// Decrypts an Impartus HLS chunk in place using a zero IV and strips PKCS7 padding
-/// leniently (matching Go `removePKCS7Padding`: invalid/absent padding leaves bytes intact).
+/// leniently: invalid or absent padding leaves the bytes intact.
 pub fn decrypt_aes_in_place(buf: &mut Vec<u8>, key: &[u8]) -> Result<()> {
     if buf.is_empty() || !buf.len().is_multiple_of(16) {
         return Err(Error::Crypto(format!(
