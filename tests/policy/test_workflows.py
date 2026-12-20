@@ -8,7 +8,7 @@ from _repo import checkout_steps, load_yaml_text, read, workflow, workflow_paths
 SHA_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 PULLFROG = re.compile(r"^pullfrog/pullfrog(/[^@]*)?@", re.IGNORECASE)
 # Vendor review bots that are meant to follow their default branch.
-FLOATING_ALLOWED = {"factory-ai/droid-action@main"}
+FLOATING_ALLOWED: set[str] = set()
 
 
 def collect_uses(node, found):
@@ -130,3 +130,9 @@ class WorkflowInventoryTest(unittest.TestCase):
         for scope in ("cli", "core", "gui"):
             self.assertIn(scope, scopes)
         self.assertNotIn("api", scopes)
+
+    def test_no_workflow_uses_pull_request_target(self):
+        # The repository's Actions policy refuses pull_request_target, so such
+        # a workflow fails at startup on every PR instead of running.
+        for path in workflow_paths():
+            self.assertNotIn("pull_request_target", workflow(path.name)["on"], path.name)
