@@ -14,7 +14,9 @@
 ## Verification Expectations
 - Business logic changes need tests that assert observable behavior.
 - Security-sensitive changes need negative tests or clear manual verification notes.
-- CLI/API changes should preserve backward compatibility unless the PR explicitly documents a breaking change.
+- For changes to the shared Rust core, check both the CLI and the Rune GUI.
+- Preserve CLI and loopback API compatibility unless the PR documents a breaking change.
+- Apply the [review checklist](docs/review-checklist.md) to every PR.
 - Generated files, snapshots, and lockfiles should only be reviewed when they are the actual source of risk.
 
 ## Agent-Maintained Review Memory

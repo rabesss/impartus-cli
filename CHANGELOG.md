@@ -1,5 +1,8 @@
 # Changelog
 
+The Rust CLI and Rune GUI landed after 0.1.34. Earlier entries describe the
+versions released at the time, not the current workspaces.
+
 ## [0.1.34](https://github.com/rabesss/impartus-cli/compare/impartus-cli-v0.1.33...impartus-cli-v0.1.34) (2026-11-30)
 
 
