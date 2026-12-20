@@ -1,7 +1,7 @@
 //! In-place AES-128/192/256-CBC decryption with zero IV, Impartus 2-byte-strip + reverse
 //! key derivation, and Go-parity lenient PKCS7 unpadding (`internal/downloader/decrypt.go`).
 
-use aes::cipher::{BlockDecryptMut, KeyIvInit};
+use aes::cipher::{BlockModeDecrypt, KeyIvInit};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -45,21 +45,21 @@ pub fn decrypt_aes_in_place(buf: &mut Vec<u8>, key: &[u8]) -> Result<()> {
             let mut dec = Aes128CbcDec::new_from_slices(key, &iv)
                 .map_err(|e| Error::Crypto(e.to_string()))?;
             for chunk in buf.as_chunks_mut::<16>().0 {
-                dec.decrypt_block_mut(chunk.into());
+                dec.decrypt_block(chunk.into());
             }
         }
         24 => {
             let mut dec = Aes192CbcDec::new_from_slices(key, &iv)
                 .map_err(|e| Error::Crypto(e.to_string()))?;
             for chunk in buf.as_chunks_mut::<16>().0 {
-                dec.decrypt_block_mut(chunk.into());
+                dec.decrypt_block(chunk.into());
             }
         }
         32 => {
             let mut dec = Aes256CbcDec::new_from_slices(key, &iv)
                 .map_err(|e| Error::Crypto(e.to_string()))?;
             for chunk in buf.as_chunks_mut::<16>().0 {
-                dec.decrypt_block_mut(chunk.into());
+                dec.decrypt_block(chunk.into());
             }
         }
         n => return Err(Error::Crypto(format!("invalid AES key length: {n}"))),
@@ -86,7 +86,7 @@ fn remove_pkcs7_padding_lenient(buf: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+    use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 
     #[test]
     fn derives_key_by_stripping_2_bytes_and_reversing() {
@@ -106,7 +106,7 @@ mod tests {
         let mut buf = vec![0u8; plaintext.len() + 16];
         let enc_len = cbc::Encryptor::<aes::Aes128>::new_from_slices(&key, &iv)
             .unwrap()
-            .encrypt_padded_b2b_mut::<Pkcs7>(plaintext, &mut buf)
+            .encrypt_padded_b2b::<Pkcs7>(plaintext, &mut buf)
             .unwrap()
             .len();
         buf.truncate(enc_len);
@@ -119,7 +119,7 @@ mod tests {
         let mut buf256 = vec![0u8; plaintext.len() + 16];
         let enc_len256 = cbc::Encryptor::<aes::Aes256>::new_from_slices(&key256, &iv)
             .unwrap()
-            .encrypt_padded_b2b_mut::<Pkcs7>(plaintext, &mut buf256)
+            .encrypt_padded_b2b::<Pkcs7>(plaintext, &mut buf256)
             .unwrap()
             .len();
         buf256.truncate(enc_len256);
