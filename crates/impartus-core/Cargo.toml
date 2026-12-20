@@ -9,12 +9,12 @@ publish = false
 description = "TUI-free Impartus API client, HLS/AES-CBC downloader, and SQLite lecture library for CLI and Rune GUI consumers."
 
 [dependencies]
-aes = { version = "0.8", features = ["zeroize"] }
-base64 = "0.22"
+aes = { version = "0.9", features = ["zeroize"] }
+base64 = "0.23"
 bytes = "1"
-cbc = { version = "0.1", features = ["zeroize"] }
+cbc = { version = "0.2", features = ["zeroize"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-fs4 = "0.13.1"
+fs4 = "1.1.1"
 futures = "0.3"
 http = "1"
 http-body-util = "0.1"
@@ -25,7 +25,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 secrecy = { version = "0.10", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 url = "2"
