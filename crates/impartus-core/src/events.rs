@@ -212,7 +212,10 @@ pub fn scrub_text(input: &str) -> String {
             }
             continue;
         }
-        if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case("bearer ") {
+        if rest
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+        {
             out.push_str("Bearer REDACTED");
             let after_prefix = &rest[7..];
             let token_len = after_prefix
@@ -397,6 +400,33 @@ mod tests {
                 .unwrap()
                 .contains("token=REDACTED")
         );
+    }
+
+    #[test]
+    fn multilingual_topic_survives_ndjson_and_leaves_writer_usable() {
+        let writer = EventWriter::new(Vec::new());
+        // The seventh byte falls inside the first multibyte character.
+        let topic = "Class 数学: परिचय 📝";
+        let mut started = Event::new(EventType::JobStarted, "job-1", "test");
+        started.lecture = Some(EventLecture {
+            ttid: 1,
+            seq_no: 1,
+            topic: topic.into(),
+        });
+        writer.emit(started).unwrap();
+        writer
+            .emit(Event::new(EventType::JobCompleted, "job-1", "test"))
+            .unwrap();
+        assert!(writer.terminal_emitted());
+
+        let text = String::from_utf8(writer.into_inner().unwrap()).unwrap();
+        let lines: Vec<Event> = text
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].lecture.as_ref().unwrap().topic, topic);
+        assert_eq!(lines[1].event_type, EventType::JobCompleted);
     }
 
     #[test]

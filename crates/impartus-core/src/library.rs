@@ -328,6 +328,50 @@ struct StoredFileRow {
     persisted: bool,
 }
 
+/// Creates a private state directory without changing permissions on existing paths.
+pub(crate) fn prepare_private_state_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            builder.create(path)?;
+            fs::symlink_metadata(path)?
+        }
+        Err(err) => return Err(err.into()),
+    };
+    if !meta.is_dir() {
+        return Err(Error::InvalidConfig(
+            "library state path must end in a real directory".into(),
+        ));
+    }
+    #[cfg(unix)]
+    check_private_mode(&meta, 0o700, "library state directory")?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_private_mode(meta: &fs::Metadata, mode: u32, label: &str) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.mode() & 0o777 != mode {
+        return Err(Error::InvalidConfig(format!(
+            "{label} must have mode {mode:04o}"
+        )));
+    }
+    // SAFETY: `geteuid` has no preconditions.
+    if meta.uid() != unsafe { libc::geteuid() } {
+        return Err(Error::InvalidConfig(format!(
+            "{label} must be owned by the current user"
+        )));
+    }
+    Ok(())
+}
+
 pub struct Library {
     conn: Connection,
 }
@@ -336,6 +380,12 @@ impl Library {
     /// Opens or creates `library.db` with WAL verification, foreign keys, `synchronous=FULL`,
     /// `TransactionBehavior::Immediate` migrations, and symlink/permission checks.
     pub fn open(path: &Path) -> Result<Self> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        prepare_private_state_dir(parent)?;
+
         if let Ok(meta) = fs::symlink_metadata(path) {
             if meta.file_type().is_symlink() || !meta.is_file() {
                 return Err(Error::InvalidConfig(
@@ -349,17 +399,6 @@ impl Library {
                     return Err(Error::InvalidConfig(
                         "library.db has group/world permissions; tighten to 0600".into(),
                     ));
-                }
-            }
-        }
-
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            if !parent.exists() {
-                fs::create_dir_all(parent)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
                 }
             }
         }
@@ -1282,7 +1321,16 @@ mod tests {
         SCHEMA_VERSION_V1,
     };
     use crate::selection::{Quality, View};
-    use tempfile::tempdir;
+
+    fn private_tempdir() -> tempfile::TempDir {
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        builder.tempdir().unwrap()
+    }
 
     fn sample_lecture() -> ManifestLecture {
         ManifestLecture {
@@ -1302,7 +1350,7 @@ mod tests {
 
     #[test]
     fn opens_migrates_records_manifest_and_sticky_playback() {
-        let dir = tempdir().unwrap();
+        let dir = private_tempdir();
         let db_path = dir.path().join("library.db");
         let mut lib = Library::open(&db_path).unwrap();
         lib.check().unwrap();
@@ -1370,7 +1418,7 @@ mod tests {
 
     #[test]
     fn verify_backfills_hash_and_detects_mutations_non_destructively() {
-        let dir = tempdir().unwrap();
+        let dir = private_tempdir();
         let db_path = dir.path().join("library.db");
         let mp4 = dir.path().join("lec.mp4");
         fs::write(&mp4, b"\x00\x00\x00\x18ftypisom12345678").unwrap();
@@ -1444,7 +1492,7 @@ mod tests {
 
     #[test]
     fn durable_job_lifecycle_and_recovery() {
-        let dir = tempdir().unwrap();
+        let dir = private_tempdir();
         let db_path = dir.path().join("library.db");
         let mp4 = dir.path().join("job_out.mp4");
         fs::write(&mp4, b"\x00\x00\x00\x18ftypisom_payload").unwrap();
@@ -1520,7 +1568,7 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let dir = tempdir().unwrap();
+        let dir = private_tempdir();
         let db_path = dir.path().join("future.db");
         {
             let conn = Connection::open(&db_path).unwrap();

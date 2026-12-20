@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+use crate::config::Config;
+use crate::error::Error;
 use crate::library::Library;
 use crate::player;
 
@@ -42,15 +44,29 @@ pub struct DoctorOptions {
 
 /// Runs the 7 ordered health checks (`mpv`, `ffmpeg`, `config`, `token`, `state`, `runtime`, `library`).
 pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
-    let checks = vec![
+    let mut checks = vec![
         check_binary("mpv"),
         check_binary("ffmpeg"),
         check_config(&opts.config_path),
         check_token(&opts.token_path),
-        check_state_dir(&opts.state_dir),
-        check_runtime_dir(opts.runtime_base.as_deref(), opts.legacy_mpv_mode),
-        check_library(&opts.library_path),
     ];
+    let state = check_state_dir(&opts.state_dir);
+    let state_ready = state.status == CheckStatus::Pass;
+    checks.push(state);
+    checks.push(check_runtime_dir(
+        opts.runtime_base.as_deref(),
+        opts.legacy_mpv_mode,
+    ));
+    // Even preparing a nested DB directory would write beneath a rejected state path.
+    checks.push(if state_ready {
+        check_library(&opts.library_path)
+    } else {
+        DoctorCheck {
+            name: "library".into(),
+            status: CheckStatus::Fail,
+            detail: "library check skipped: state directory check failed".into(),
+        }
+    });
     let ok = checks.iter().all(|c| c.status != CheckStatus::Fail);
     DoctorReport { ok, checks }
 }
@@ -134,10 +150,7 @@ fn check_config(path: &Path) -> DoctorCheck {
             };
         }
     }
-    match fs::read_to_string(path).and_then(|s| {
-        serde_json::from_str::<serde_json::Value>(&s)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-    }) {
+    match Config::load(Some(path)) {
         Ok(_) => DoctorCheck {
             name: "config".into(),
             status: CheckStatus::Pass,
@@ -146,7 +159,18 @@ fn check_config(path: &Path) -> DoctorCheck {
         Err(e) => DoctorCheck {
             name: "config".into(),
             status: CheckStatus::Fail,
-            detail: format!("invalid config JSON: {e}"),
+            // Both serde and runtime validators can quote the supplied value.
+            detail: match e {
+                Error::Json(err) => format!(
+                    "invalid config JSON or field type at line {}, column {}",
+                    err.line(),
+                    err.column()
+                ),
+                Error::Io(err) => format!("cannot read config file: {}", err.kind()),
+                Error::CredentialsRequired => "username and password are required".into(),
+                Error::InvalidSelection(_) => "invalid selection in config".into(),
+                _ => "config or environment overrides failed validation".into(),
+            },
         },
     }
 }
@@ -208,55 +232,12 @@ fn check_token(path: &Path) -> DoctorCheck {
 }
 
 fn check_state_dir(dir: &Path) -> DoctorCheck {
-    if !dir.exists() {
-        if let Err(e) = fs::create_dir_all(dir) {
-            return DoctorCheck {
-                name: "state".into(),
-                status: CheckStatus::Fail,
-                detail: format!("cannot create state dir: {e}"),
-            };
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-        }
-    }
-    let meta = match fs::symlink_metadata(dir) {
-        Ok(m) => m,
-        Err(e) => {
-            return DoctorCheck {
-                name: "state".into(),
-                status: CheckStatus::Fail,
-                detail: format!("cannot stat state dir: {e}"),
-            };
-        }
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    if let Err(err) = crate::library::prepare_private_state_dir(dir) {
         return DoctorCheck {
             name: "state".into(),
             status: CheckStatus::Fail,
-            detail: format!("state dir is not a real directory: {}", dir.display()),
+            detail: format!("{}: {err}", dir.display()),
         };
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if meta.permissions().mode() & 0o777 != 0o700 {
-            return DoctorCheck {
-                name: "state".into(),
-                status: CheckStatus::Fail,
-                detail: format!("state dir {} must have 0700 permissions", dir.display()),
-            };
-        }
-        // SAFETY: `geteuid` has no preconditions.
-        if meta.uid() != unsafe { libc::geteuid() } {
-            return DoctorCheck {
-                name: "state".into(),
-                status: CheckStatus::Fail,
-                detail: format!("state dir {} is not owned by current user", dir.display()),
-            };
-        }
     }
 
     let probe = dir.join(format!(".doctor-probe-{}", Uuid::new_v4().simple()));
@@ -320,6 +301,81 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn doctor_rejects_invalid_types_and_values_without_echoing_input() {
+        let dir = tempdir().unwrap();
+        let cfg = dir.path().join("config.json");
+        for input in [
+            r#"{"numWorkers":"SYNTHETIC_MARKER"}"#,
+            r#"{"username":"demo","password":"test","baseUrl":"https://example.invalid","quality":"SYNTHETIC_MARKER"}"#,
+        ] {
+            fs::write(&cfg, input).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let check = check_config(&cfg);
+            assert_eq!(check.status, CheckStatus::Fail);
+            assert!(!check.detail.contains("SYNTHETIC_MARKER"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_does_not_create_a_database_beneath_rejected_state() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let state = dir.path().join("state");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o750)).unwrap();
+        let report = run_doctor(&DoctorOptions {
+            config_path: dir.path().join("config.json"),
+            token_path: dir.path().join("token"),
+            state_dir: state.clone(),
+            library_path: state.join("nested/library.db"),
+            runtime_base: None,
+            legacy_mpv_mode: true,
+        });
+        assert_eq!(report.checks[4].status, CheckStatus::Fail);
+        assert_eq!(report.checks[6].status, CheckStatus::Fail);
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
+        assert_eq!(
+            fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_checks_actual_database_parent_before_creation_or_migration() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempdir().unwrap();
+        let parent = dir.path().join("other");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o750)).unwrap();
+        let db = parent.join("library.db");
+        assert_eq!(check_library(&db).status, CheckStatus::Fail);
+        assert!(!db.exists());
+
+        // Opening an existing empty database would initialize the schema.
+        fs::write(&db, b"").unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(check_library(&db).status, CheckStatus::Fail);
+        assert_eq!(fs::metadata(&db).unwrap().len(), 0);
+
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.path().join("link");
+        symlink(&parent, &link).unwrap();
+        assert_eq!(
+            check_library(&link.join("new.db")).status,
+            CheckStatus::Fail
+        );
+        assert!(!parent.join("new.db").exists());
+    }
+
+    #[test]
     fn doctor_checks_config_token_state_runtime_and_library() {
         let dir = tempdir().unwrap();
         let cfg = dir.path().join("config.json");
@@ -345,7 +401,11 @@ mod tests {
         assert_eq!(r1.checks[6].status, CheckStatus::Pass);
 
         // World-readable config fails
-        fs::write(&cfg, b"{}").unwrap();
+        fs::write(
+            &cfg,
+            br#"{"username":"demo","password":"test","baseUrl":"https://example.invalid"}"#,
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
