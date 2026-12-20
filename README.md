@@ -407,8 +407,8 @@ make security             # gitleaks, cargo-audit, cargo-deny and trivy, if inst
 
 CI runs fmt, clippy and tests (default and all features), a Windows test job,
 the GUI checks, a container build with an ffmpeg smoke test, and the policy
-tests. See [CONTRIBUTING.md](CONTRIBUTING.md) and
-[docs/review-checklist.md](docs/review-checklist.md).
+tests. See [Contributing](CONTRIBUTING.md) for local checks and the
+[review contract](REVIEW.md) for how to report findings.
 
 ## Documentation
 

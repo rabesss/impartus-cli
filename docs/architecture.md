@@ -1,9 +1,9 @@
 # Architecture
 
-`impartus-cli` is a Rust workspace with one library and two front ends.
+The CLI and the Rune GUI share a library but use separate Cargo workspaces.
 
 ```text
-crates/impartus-core   domain library: no CLI, TUI or GUI dependencies
+crates/impartus-core   domain library independent of both front ends
 crates/impartus-cli    the `impartus` binary and the optional loopback server
 gui/impartus-gui       native Rune desktop app (separate Cargo workspace)
 ```

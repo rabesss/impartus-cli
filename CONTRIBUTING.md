@@ -15,10 +15,12 @@ make security     # gitleaks, cargo-audit, cargo-deny and trivy, when installed
 ## PR guidelines
 
 - Keep PRs small and focused.
-- Run `make lint test` before opening a PR (and the GUI targets for GUI changes).
+- Run `make lint test` for the root workspace. For Rune changes, also run
+  `make lint-gui test-gui` in the repository root.
+- Run `make policy` when changing docs, workflow or repository policy.
 - Update README/docs when changing commands, flags, JSON output, API routes, or config fields.
 - Keep deterministic `--json` output stable for automation and agent workflows.
-- Do not commit account details, local configs, generated job state, downloaded media, or private logs.
+- Do not commit account details, local configs, local library or watch state, downloaded media, or private logs.
 - Prefer tests with local fixtures and mocked upstream responses.
 - A fix for a class of bug comes with a guard (a test, lint or CI check) so it cannot return.
 

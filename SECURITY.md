@@ -24,7 +24,7 @@ Changes to these areas need careful review:
 
 ## Local Config Guidance
 
-Keep `config.json` and generated job/state files private to your user account. Use sample config files for docs and tests. Do not commit real credentials or private downloaded content.
+Keep `config.json`, the local library and watch state private to your user account. Use sample config files for docs and tests. Do not commit real credentials or private downloaded content.
 
 The default player starts mpv without user configuration or scripts, verifies
 an owner-private IPC socket, and sends the tokenized loopback stream URL only

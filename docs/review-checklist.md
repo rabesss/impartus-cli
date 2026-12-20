@@ -66,6 +66,8 @@ value survive `apply_defaults()`?) and validation bounds in `validate()`.
 
 ## Complexity budget
 
-- Production files: < ~500 lines preferred, 1000 hard cap.
+- Aim for fewer than 500 production lines per file. Split new work before
+  it exceeds 1,000. The separate CI ceiling for existing files is
+  [`MAX_PRODUCTION_RUST_LINES`](../tests/policy/test_hygiene.py).
 - Test files: split by concern; avoid single files > 1000 lines.
 - Functions: small and single-purpose; prefer extraction over duplication.
