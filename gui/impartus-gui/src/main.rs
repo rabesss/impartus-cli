@@ -12,7 +12,7 @@ use std::collections::HashMap;
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub courses: Vec<Course>,
-    pub lectures_by_subject: HashMap<i64, Vec<Lecture>>,
+    pub lectures_by_scope: HashMap<(i64, i64), Vec<Lecture>>,
     pub selected_course: usize,
     pub selected_view: View,
     pub selected_quality: Quality,
@@ -21,11 +21,11 @@ pub struct AppState {
 impl AppState {
     pub fn from_data(
         courses: Vec<Course>,
-        lectures_by_subject: HashMap<i64, Vec<Lecture>>,
+        lectures_by_scope: HashMap<(i64, i64), Vec<Lecture>>,
     ) -> Self {
         Self {
             courses,
-            lectures_by_subject,
+            lectures_by_scope,
             selected_course: 0,
             selected_view: View::Both,
             selected_quality: Quality::P720,
@@ -66,9 +66,9 @@ impl AppState {
             },
         ];
 
-        let mut lectures_by_subject = HashMap::new();
-        lectures_by_subject.insert(
-            101,
+        let mut lectures_by_scope = HashMap::new();
+        lectures_by_scope.insert(
+            (101, 2026),
             vec![
                 Lecture {
                     ttid: 9001,
@@ -90,8 +90,8 @@ impl AppState {
                 },
             ],
         );
-        lectures_by_subject.insert(
-            202,
+        lectures_by_scope.insert(
+            (202, 2026),
             vec![Lecture {
                 ttid: 9101,
                 seq_no: 1,
@@ -103,7 +103,7 @@ impl AppState {
             }],
         );
 
-        Self::from_data(courses, lectures_by_subject)
+        Self::from_data(courses, lectures_by_scope)
     }
 
     pub fn cycle_view(&mut self) {
@@ -154,12 +154,14 @@ pub fn view(s: &AppState, _: &mut Cx<AppState>) -> El {
     let mut sidebar = col().key("course-list").gap(8.0);
     for (idx, course) in s.courses.iter().enumerate() {
         let is_selected = idx == s.selected_course;
-        let key = format!("course-{}", course.subject_id);
+        let key = format!("course-{}-{}", course.subject_id, course.session_id);
+        let label = format!("{} ({})", course.subject_name, course.session_name);
         let title = format!("{} ({} lectures)", course.subject_name, course.video_count);
+        let subtitle = format!("{} · {}", course.session_name, course.professor_name);
         let card = el()
             .key(&key)
             .role("button")
-            .label(&course.subject_name)
+            .label(&label)
             .focusable(true)
             .size(280.0, 52.0)
             .radius(8.0)
@@ -173,7 +175,7 @@ pub fn view(s: &AppState, _: &mut Cx<AppState>) -> El {
                 col()
                     .gap(2.0)
                     .child(text(&title).font(type_::BODY).color(t.text))
-                    .child(text(&course.professor_name).font(type_::BODY).color(t.text)),
+                    .child(text(&subtitle).font(type_::BODY).color(t.text)),
             );
         sidebar = sidebar.child(card);
     }
@@ -188,7 +190,8 @@ pub fn view(s: &AppState, _: &mut Cx<AppState>) -> El {
             .font(type_::TITLE)
             .color(t.text),
         );
-        if let Some(lectures) = s.lectures_by_subject.get(&course.subject_id) {
+        let scope = (course.subject_id, course.session_id);
+        if let Some(lectures) = s.lectures_by_scope.get(&scope) {
             for lec in lectures {
                 let key = format!("lecture-{}", lec.ttid);
                 let line = format!("#{} {}", lec.seq_no, lec.topic);
@@ -242,13 +245,13 @@ mod tests {
         let mut rt = Runtime::new(AppState::mock_catalog(), view, (960.0, 640.0), env);
         rt.frame(0.0);
 
-        assert!(rt.find("course-101").is_some());
-        assert!(rt.find("course-202").is_some());
+        assert!(rt.find("course-101-2026").is_some());
+        assert!(rt.find("course-202-2026").is_some());
         assert!(rt.find("lecture-9001").is_some());
         assert!(rt.find("lecture-9002").is_some());
         assert!(rt.find("lecture-9101").is_none());
 
-        let (x, y) = rt.find("course-202").unwrap();
+        let (x, y) = rt.find("course-202-2026").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
@@ -256,6 +259,44 @@ mod tests {
         assert_eq!(rt.state.selected_course, 1);
         assert!(rt.find("lecture-9101").is_some());
         assert!(rt.find("lecture-9001").is_none());
+    }
+
+    #[test]
+    fn switches_between_sessions_of_the_same_subject() {
+        let mut state = AppState::mock_catalog();
+        state.courses.push(Course {
+            session_id: 2027,
+            session_name: "Spring 2027".into(),
+            video_count: 1,
+            ..state.courses[0].clone()
+        });
+        state.lectures_by_scope.insert(
+            (101, 2027),
+            vec![Lecture {
+                subject_id: 101,
+                session_id: 2027,
+                ttid: 9201,
+                ..Lecture::default()
+            }],
+        );
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(state, view, (960.0, 640.0), env);
+        rt.frame(0.0);
+
+        for session in [2027, 2026] {
+            let (x, y) = rt.find(&format!("course-101-{session}")).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+
+            assert_eq!(rt.state.active_course().unwrap().session_id, session);
+            assert_eq!(rt.find("lecture-9001").is_some(), session == 2026);
+            assert_eq!(rt.find("lecture-9002").is_some(), session == 2026);
+            assert_eq!(rt.find("lecture-9201").is_some(), session == 2027);
+        }
     }
 
     #[test]
