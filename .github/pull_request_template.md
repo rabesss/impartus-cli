@@ -1,85 +1,22 @@
-# Pull Request
+<!-- Use a Conventional Commit title, e.g. fix(cli): align help text.
+     The squash title drives release notes. See CONTRIBUTING.md. -->
 
-## Conventional Commits
+## Change and reason
 
-> ⚠️ **Your PR title must follow [Conventional Commits](https://www.conventionalcommits.org/).**
->
-> - The PR title becomes the squash commit message on `main`.
-> - `release-please` only sees the squash commit title, not the inner commits.
+<!-- What changed, and why? Link the related issues and flag any breaking change. -->
 
-**Valid types:** `feat`, `fix`, `chore`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `revert`
+## Checks
 
-**Valid scopes (optional):** `cli`, `api`, `downloader`, `config`, `server`, `ci`, `deps`, `security`, `lint`, `test`, `docs`
+<!-- List the commands you ran, their results, and anything you could not verify.
+     For UI changes, include screenshots with synthetic data where useful. -->
 
-**Examples:**
-- `feat(cli): add interactive download prompt`
-- `fix(api): resolve race condition in job store`
-- `chore(deps): bump tokio to 1.48.1`
-- `docs: update API reference for new endpoint`
+- [ ] Added or updated regression tests where applicable.
+- [ ] Checked formatting, lint and tests for each affected workspace.
+- [ ] Removed credentials, private URLs and personal data from the diff and examples.
+- [ ] Updated affected docs and noted user-visible changes.
 
-## Description
-<!-- Provide a clear and concise description of your changes -->
+## Reviewer checks
 
-**What does this PR do?**
-<!-- Explain the purpose of this change -->
-
-**Related Issue(s):**
-<!-- Link to any related issues: Fixes #123, Addresses #456 -->
--
-
-## Type of Change
-<!-- Mark the relevant option with an 'x' -->
-- [ ] 🐛 Bug fix (non-breaking change that fixes an issue)
-- [ ] ✨ New feature (non-breaking change that adds functionality)
-- [ ] 💥 Breaking change (fix or feature that would cause existing functionality to not work as expected)
-- [ ] 📚 Documentation update
-- [ ] 🔧 Configuration/infrastructure change
-- [ ] ♻️ Refactoring (no functional changes)
-
-## Testing Done
-<!-- Describe the testing you've done to validate your changes -->
-
-**Unit Tests:**
-- [ ] Added new tests
-- [ ] Updated existing tests
-- [ ] All tests pass locally (`make test`, plus `make test-gui` for GUI changes)
-
-**Manual Testing:**
-<!-- Describe what you tested manually -->
-```bash
-# Commands you ran to test:
-make lint test
-cargo run --locked -p impartus-cli -- version
-```
-
-**Test Coverage:**
-<!-- If applicable, note coverage impact -->
-- Coverage before: N/A
-- Coverage after: N/A
-
-## Code Quality Checklist
-<!-- Mark completed items with an 'x' -->
-- [ ] Code follows Rust naming conventions (snake_case items, CamelCase types)
-- [ ] No new lint errors (`make lint` passes)
-- [ ] No hardcoded secrets or credentials
-- [ ] Complex logic is documented with comments
-- [ ] Error messages are clear and actionable
-
-## Documentation
-- [ ] README.md updated (if needed)
-- [ ] docs/ updated (if API, CLI, or config behavior changed)
-- [ ] Changelog entry added (if user-facing change)
-
-## Screenshots (if applicable)
-<!-- Add screenshots for UI-related changes -->
-
-## Additional Context
-<!-- Add any other context about the PR here -->
-
----
-<!-- For maintainers: Review checklist -->
-**Reviewer Checklist:**
-- [ ] Code is readable and maintainable
-- [ ] Tests are comprehensive and meaningful
-- [ ] No security vulnerabilities introduced
-- [ ] Backward compatible (or breaking change is documented)
+- [ ] Code and tests cover the intended behavior, including errors.
+- [ ] The change introduces no security regressions.
+- [ ] Compatibility is preserved or the breaking change is documented.
