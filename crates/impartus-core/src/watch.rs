@@ -743,7 +743,10 @@ async fn process_watch_lecture<W: Write + Send>(
                 return Ok(LectureOutcome::Canceled);
             }
             Some(Ok(done)) => {
-                lib.complete_job_with_manifest(&job_id, &done.manifest)?;
+                if let Err(e) = lib.complete_job_with_manifest(&job_id, &done.manifest) {
+                    last_err = Some(e);
+                    break;
+                }
                 if let Some(writer) = event_writer.as_deref_mut() {
                     let mut ev = Event::new(EventType::LectureCompleted, &opts.job_id, "watch");
                     ev.artifact_id = done.manifest.artifact_id.clone();

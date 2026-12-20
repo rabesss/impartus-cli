@@ -770,6 +770,7 @@ async fn run_with_event_stream<W: Write + Send>(
             }
 
             let mut first_err: Option<String> = None;
+            let mut to_download: Vec<(&Lecture, String)> = Vec::with_capacity(selected.len());
             for lec in &selected {
                 let identity = Identity {
                     institute_id: lec.institute_id,
@@ -792,8 +793,8 @@ async fn run_with_event_stream<W: Write + Send>(
                         .verify(
                             &aid,
                             VerifyOptions {
-                                hash: false,
-                                container: false,
+                                hash: true,
+                                container: true,
                                 latest_materialization: true,
                             },
                         )
@@ -802,6 +803,25 @@ async fn run_with_event_stream<W: Write + Send>(
                     if ok {
                         let paths: Vec<String> =
                             existing.files.iter().map(|f| f.path.clone()).collect();
+                        if let Some(w) = event_writer.as_mut() {
+                            let lecture = EventLecture {
+                                ttid: lec.ttid,
+                                seq_no: lec.seq_no,
+                                topic: lec.topic.clone(),
+                            };
+                            let mut ev = Event::new(EventType::LectureStarted, &job_id, "download");
+                            ev.artifact_id = aid.clone();
+                            ev.lecture = Some(lecture.clone());
+                            record_event_error(w.emit(ev), &mut delivery_error);
+                            let mut ev =
+                                Event::new(EventType::LectureCompleted, &job_id, "download");
+                            ev.artifact_id = aid.clone();
+                            ev.lecture = Some(lecture);
+                            ev.artifact = Some(existing.clone());
+                            ev.outputs = paths.clone();
+                            ev.details = Some(serde_json::json!({"stage": "artifact_reused"}));
+                            record_event_error(w.emit(ev), &mut delivery_error);
+                        }
                         output_paths.extend(paths.clone());
                         outcomes.push(LectureOutcome {
                             ttid: lec.ttid,
@@ -814,7 +834,10 @@ async fn run_with_event_stream<W: Write + Send>(
                         continue;
                     }
                 }
+                to_download.push((lec, aid));
+            }
 
+            for (lec, aid) in to_download {
                 if let Some(w) = event_writer.as_mut() {
                     let mut ev = Event::new(EventType::LectureStarted, &job_id, "download");
                     ev.artifact_id = aid.clone();
@@ -841,19 +864,23 @@ async fn run_with_event_stream<W: Write + Send>(
                         let paths: Vec<String> =
                             done.manifest.files.iter().map(|f| f.path.clone()).collect();
                         output_paths.extend(paths.clone());
-                        if let Some(lib) = lib_opt.as_mut() {
-                            if let Err(e) = lib.record_manifest(&done.manifest) {
-                                library_recorded = false;
-                                warnings.push(format!(
+                        let library_failure = match lib_opt.as_mut() {
+                            Some(lib) => lib.record_manifest(&done.manifest).err().map(|e| {
+                                format!(
                                     "download completed but local library was not updated: {}",
                                     scrub_text(&e.to_string())
-                                ));
-                            }
-                        } else {
-                            library_recorded = false;
-                            warnings.push(
+                                )
+                            }),
+                            None => Some(
                                 "download completed but local library could not be opened".into(),
-                            );
+                            ),
+                        };
+                        if let Some(failure) = library_failure {
+                            library_recorded = false;
+                            if event_writer.is_some() && first_err.is_none() {
+                                first_err = Some(failure.clone());
+                            }
+                            warnings.push(failure);
                         }
                         if let Some(w) = event_writer.as_mut() {
                             let mut ev =

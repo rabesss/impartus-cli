@@ -976,3 +976,161 @@ async fn events_stream_before_completion_and_report_delivery_failures() {
 
     srv.abort();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reuse_verified_checks_digests_and_emits_the_reuse_pair() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = match path.as_str() {
+                    "/api/auth/signin" => r#"{"success":true,"token":"tok_cli_123"}"#.to_string(),
+                    "/api/subjects" => serde_json::json!([{
+                        "institute": "MIT", "subjectName": "OS", "sessionName": "Fall",
+                        "professorName": "A", "department": "CS", "coverpic": "",
+                        "sessionId": 20, "professorId": 1, "departmentId": 2,
+                        "instituteId": 7, "subjectId": 10, "videoCount": 1,
+                        "flippedLecturesCount": 0
+                    }])
+                    .to_string(),
+                    "/api/subjects/10/lectures/20" => serde_json::json!([{
+                        "ttid": 501, "seqNo": 1, "topic": "Virtual Memory",
+                        "instituteId": 7, "subjectId": 10, "sessionId": 20, "noaudio": 0
+                    }])
+                    .to_string(),
+                    _ => "{}".to_string(),
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let dir = tempdir().unwrap();
+    let cfg_path = dir.path().join("config.json");
+    let db_path = dir.path().join("library.db");
+    fs::write(
+        &cfg_path,
+        serde_json::json!({
+            "username": "student@example.com",
+            "password": "secret",
+            "baseUrl": format!("http://{addr}/api"),
+            "tokenCachePath": dir.path().join(".token"),
+            "downloadLocation": dir.path().join("dl"),
+            "tempDirLocation": dir.path().join("tmp"),
+            "views": "left"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mp4 = dir.path().join("lecture.mp4");
+    fs::write(&mp4, b"\x00\x00\x00\x18ftypisom_original_bytes").unwrap();
+    let manifest = Manifest::build(BuildInput {
+        lecture: ManifestLecture {
+            ttid: 501,
+            institute_id: 7,
+            subject_id: 10,
+            session_id: 20,
+            seq_no: 1,
+            topic: "Virtual Memory".into(),
+            start_time: String::new(),
+            duration_seconds: 0,
+            professor: String::new(),
+            institute: String::new(),
+            no_audio: false,
+        },
+        selection: ManifestSelection {
+            views: "left".into(),
+            quality: "720".into(),
+            audio_only: false,
+            audio_format: String::new(),
+        },
+        files: vec![FileSpec {
+            path: mp4.clone(),
+            role: "video".into(),
+            view: "left".into(),
+            container: "mp4".into(),
+            sha256: None,
+            verify_container: true,
+        }],
+        produced_at: Utc::now(),
+        producer: Producer {
+            name: "impartus-cli".into(),
+            version: "0.1.0".into(),
+        },
+    })
+    .unwrap();
+    Library::open(&db_path)
+        .unwrap()
+        .record_manifest(&manifest)
+        .unwrap();
+
+    let cfg_s = cfg_path.to_string_lossy().into_owned();
+    let db_s = db_path.to_string_lossy().into_owned();
+    let args = s(&[
+        "download",
+        "-s",
+        "10",
+        "-S",
+        "20",
+        "--reuse-verified",
+        "--events",
+        "--config-path",
+        &cfg_s,
+        "--library-path",
+        &db_s,
+    ]);
+    let events = |stdout: &str| -> Vec<Value> {
+        stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+
+    let reused = impartus_cli::run(&args).await;
+    assert_eq!(reused.exit_code, 0, "stderr={}", reused.stderr);
+    let names: Vec<String> = events(&reused.stdout)
+        .iter()
+        .map(|e| e["event"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "job.started",
+            "lecture.started",
+            "lecture.completed",
+            "job.completed"
+        ]
+    );
+    let completed = &events(&reused.stdout)[2];
+    assert_eq!(completed["details"]["stage"], "artifact_reused");
+    assert_eq!(completed["artifactId"], manifest.artifact_id);
+
+    // Same size and container signature, different bytes: only a digest
+    // check tells them apart, so the lecture must not be reused.
+    fs::write(&mp4, b"\x00\x00\x00\x18ftypisom_tampered_bytes").unwrap();
+    let tampered = impartus_cli::run(&args).await;
+    assert_eq!(tampered.exit_code, 1, "stdout={}", tampered.stdout);
+    assert!(
+        events(&tampered.stdout)
+            .iter()
+            .all(|e| e["details"]["stage"] != "artifact_reused"),
+        "{}",
+        tampered.stdout
+    );
+
+    srv.abort();
+}
