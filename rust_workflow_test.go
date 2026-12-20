@@ -32,7 +32,8 @@ type rustJob struct {
 }
 
 type rustWorkflow struct {
-	On struct {
+	Env map[string]string `yaml:"env"`
+	On  struct {
 		PullRequest rustTrigger `yaml:"pull_request"`
 		Push        rustTrigger `yaml:"push"`
 	} `yaml:"on"`
@@ -233,5 +234,43 @@ func TestRustWorkflowCheckoutDropsCredentials(t *testing.T) {
 		if err := validateRustActions(wf); (err == nil) != tc.valid {
 			t.Errorf("step %s: expected valid=%t, got %v", tc.step, tc.valid, err)
 		}
+	}
+}
+
+func validateRustToolchain(wf rustWorkflow) error {
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(wf.Env["RUST_TOOLCHAIN"]) {
+		return fmt.Errorf("Rust toolchain must be pinned to an exact release")
+	}
+	const install = `rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"`
+	exported := false
+	for _, step := range wf.Jobs["check"].Steps {
+		command := strings.TrimSpace(step.Run)
+		if strings.HasPrefix(command, "cargo ") || strings.HasPrefix(step.Uses, "Swatinem/rust-cache@") {
+			if !exported {
+				return fmt.Errorf("install and export RUSTUP_TOOLCHAIN before cache and Cargo steps")
+			}
+		}
+		if command == install && step.If == rustWorkspaceGuard {
+			exported = true
+		}
+	}
+	if !exported {
+		return fmt.Errorf("check job must install and export its toolchain")
+	}
+	return nil
+}
+
+func TestRustWorkflowToolchainOverride(t *testing.T) {
+	wf := readRustWorkflow(t)
+	if err := validateRustToolchain(wf); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range wf.Jobs["check"].Steps {
+		wf.Jobs["check"].Steps[i].Run = strings.ReplaceAll(step.Run,
+			`echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"`, `rustup default "$RUST_TOOLCHAIN"`)
+	}
+	if validateRustToolchain(wf) == nil {
+		t.Error("rustup default can be overridden by a checked-in rust-toolchain file")
 	}
 }
