@@ -779,10 +779,12 @@ fn parse_go_bool(name: &str, raw: &str) -> Result<bool> {
     }
 }
 
-/// Parses Go-style duration strings (e.g. `"0s"`, `"500ms"`, `"10m"`, `"1h30m"`, `"24h"`).
+/// Parses Go-style duration strings (e.g. `"0s"`, `"500ms"`, `"1.5s"`, `"1h30m"`, `"24h"`)
+/// with the results of Go's `time.ParseDuration`, except that signs are rejected.
 pub fn parse_go_duration(raw: &str) -> Result<Duration> {
     let invalid = || Error::InvalidConfig(format!("invalid duration: {raw:?}"));
     let overflow = || Error::InvalidConfig(format!("duration overflow: {raw:?}"));
+    let within_go_range = |nanos: &u64| *nanos <= GO_MAX_DURATION_NANOS;
     let bytes = raw.trim().as_bytes();
     if bytes == b"0" {
         return Ok(Duration::ZERO);
@@ -793,7 +795,7 @@ pub fn parse_go_duration(raw: &str) -> Result<Duration> {
     let mut i = 0;
     let mut total_nanos: u64 = 0;
     while i < bytes.len() {
-        let num_start = i;
+        let int_start = i;
         let mut value: u64 = 0;
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             value = value
@@ -802,19 +804,58 @@ pub fn parse_go_duration(raw: &str) -> Result<Duration> {
                 .ok_or_else(overflow)?;
             i += 1;
         }
-        if i == num_start {
+        let has_int = i > int_start;
+        let mut fraction: u64 = 0;
+        let mut scale: f64 = 1.0;
+        let mut has_fraction = false;
+        if i < bytes.len() && bytes[i] == b'.' {
+            i += 1;
+            let fraction_start = i;
+            let mut saturated = false;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                // Like Go, digits past u64 precision are consumed but ignored.
+                if !saturated {
+                    match fraction
+                        .checked_mul(10)
+                        .map(|v| v + u64::from(bytes[i] - b'0'))
+                        .filter(|&v| v <= GO_MAX_DURATION_NANOS + 1)
+                    {
+                        Some(next) => {
+                            fraction = next;
+                            scale *= 10.0;
+                        }
+                        None => saturated = true,
+                    }
+                }
+                i += 1;
+            }
+            has_fraction = i > fraction_start;
+        }
+        if !has_int && !has_fraction {
             return Err(invalid());
         }
         let unit_start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_digit() {
+        while i < bytes.len() && bytes[i] != b'.' && !bytes[i].is_ascii_digit() {
             i += 1;
         }
         let unit_nanos = go_duration_unit_nanos(&bytes[unit_start..i])
             .ok_or_else(|| Error::InvalidConfig(format!("invalid duration unit in {raw:?}")))?;
-        total_nanos = value
+        let mut nanos = value
             .checked_mul(unit_nanos)
-            .and_then(|nanos| total_nanos.checked_add(nanos))
-            .filter(|&nanos| nanos <= GO_MAX_DURATION_NANOS)
+            .filter(within_go_range)
+            .ok_or_else(overflow)?;
+        if fraction > 0 {
+            // Go computes the fractional part in float64 and truncates it;
+            // doing the same keeps every result identical to Go's.
+            let fraction_nanos = (fraction as f64 * (unit_nanos as f64 / scale)) as u64;
+            nanos = nanos
+                .checked_add(fraction_nanos)
+                .filter(within_go_range)
+                .ok_or_else(overflow)?;
+        }
+        total_nanos = total_nanos
+            .checked_add(nanos)
+            .filter(within_go_range)
             .ok_or_else(overflow)?;
     }
     Ok(Duration::from_nanos(total_nanos))
@@ -998,8 +1039,55 @@ mod tests {
     }
 
     #[test]
+    fn parses_fractional_go_durations_like_go() {
+        // Expected values come from Go's time.ParseDuration.
+        let cases: [(&str, u64); 22] = [
+            ("1.5s", 1_500_000_000),
+            ("0.5h", 1_800_000_000_000),
+            (".5s", 500_000_000),
+            ("1.s", 1_000_000_000),
+            ("00.5s", 500_000_000),
+            ("0.0s", 0),
+            ("0.3h", 1_080_000_000_000),
+            ("1.0000000001h", 3_600_000_000_360),
+            ("2.9999999999h", 10_799_999_999_640),
+            ("0.1ns", 0),
+            ("1.9ns", 1),
+            ("1.1us", 1_100),
+            ("1.5\u{b5}s", 1_500),
+            ("100.25ms", 100_250_000),
+            ("0.000000001s", 1),
+            ("1.000000001s", 1_000_000_001),
+            ("1.5h30.5m", 7_230_000_000_000),
+            ("1.12345678901234567890123s", 1_123_456_789),
+            ("0.333333333333333333333h", 1_200_000_000_000),
+            ("2562047.788015215h", 9_223_372_036_854_774_000),
+            ("153722867.280912930m", 9_223_372_036_854_775_800),
+            ("9223372036.854775807s", i64::MAX as u64),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(
+                parse_go_duration(raw).unwrap(),
+                Duration::from_nanos(want),
+                "{raw:?}"
+            );
+        }
+        for raw in [
+            "9223372036.854775808s",
+            "153722867.2809129305m",
+            "2562048.5h",
+        ] {
+            let err = parse_go_duration(raw).unwrap_err().to_string();
+            assert!(err.contains("overflow"), "{raw:?}: {err}");
+        }
+    }
+
+    #[test]
     fn rejects_malformed_go_durations() {
-        for raw in ["", "s", "5", "00", "5x", "5S", "1.5s", "+5s", "5s-", "h1"] {
+        for raw in [
+            "", "s", "5", "00", "5x", "5S", "+5s", "5s-", "h1", ".", ".s", "1.5", "5s.", "1..5s",
+            "-1.5s", "+.5s", "1.5.s",
+        ] {
             assert!(
                 parse_go_duration(raw).is_err(),
                 "{raw:?} should be rejected"

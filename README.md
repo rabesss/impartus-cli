@@ -140,6 +140,12 @@ This copies `sample.config.json` to `config.json` with owner-only permissions
 | `allowRemoteAccess` | bool | No | `false` | Not used yet; the server is never exposed beyond loopback |
 | `progressTracking` | object | No | disabled | Not used yet; the CLI draws no progress bars. `updateInterval` (500ms-10s) and `speedWindowSize` (3-30) are still validated |
 
+Durations (`httpTimeout`, `retryBudget`, `watch.pollInterval` and
+`progressTracking.updateInterval`) use Go's duration syntax: one or more
+numbers, each with an optional decimal fraction and a unit (`ns`, `us`, `ms`,
+`s`, `m`, `h`), such as `90s`, `1.5h` or `1h30m`. A bare `0` is also accepted;
+a leading `+` or `-` is not.
+
 On Unix the token cache is written through a mode-0600 temporary file and an
 atomic rename, and read through a no-follow descriptor. A cache with group or
 other permission bits, or a symlinked cache, is ignored and rewritten after the

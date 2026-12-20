@@ -30,6 +30,10 @@ shift
 # script before PIPESTATUS is read.
 "$@" 2>&1 | (trap '' PIPE && exec tee -- "$log_file")
 statuses=("${PIPESTATUS[@]}")
+# The messages below go to stderr. If its reader has gone, SIGPIPE would kill
+# this script and replace the command's status with 141, so ignore it now that
+# the command has finished.
+trap '' PIPE
 
 command_status=${statuses[0]}
 tee_status=${statuses[1]}
