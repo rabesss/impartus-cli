@@ -1,4 +1,4 @@
-use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use impartus_core::client::ImpartusClient;
 use impartus_core::config::Config;
 use impartus_core::downloader::{
@@ -103,7 +103,7 @@ async fn download_view_chunks_decrypts_resumes_and_emits_events() {
     let mut enc1 = vec![0u8; plain1.len() + 16];
     let enc_len = cbc::Encryptor::<aes::Aes128>::new_from_slices(&key, &iv)
         .unwrap()
-        .encrypt_padded_b2b_mut::<Pkcs7>(plain1, &mut enc1)
+        .encrypt_padded_b2b::<Pkcs7>(plain1, &mut enc1)
         .unwrap()
         .len();
     enc1.truncate(enc_len);
