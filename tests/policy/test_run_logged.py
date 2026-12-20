@@ -84,6 +84,31 @@ class RunLoggedTest(unittest.TestCase):
         self.assertTrue(log.endswith("producer-finished\n"))
         self.assertEqual(log.count("\n"), 4097)
 
+    def run_with_closed_stderr(self, *command):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            return subprocess.run(
+                ["bash", str(SCRIPT), str(self.log), *command],
+                stdout=subprocess.PIPE,
+                stderr=write_end,
+                text=True,
+                check=False,
+            )
+        finally:
+            os.close(write_end)
+
+    def test_a_closed_stderr_keeps_a_successful_status(self):
+        result = self.run_with_closed_stderr("sh", "-c", "echo clean")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "clean\n")
+        self.assertEqual(self.log.read_text(), "clean\n")
+
+    def test_a_closed_stderr_keeps_a_failing_status(self):
+        result = self.run_with_closed_stderr("sh", "-c", "echo found-it; exit 3")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.log.read_text(), "found-it\n")
+
     def test_keeps_the_producer_sigpipe_status(self):
         result = self.run_helper(str(self.log), "bash", "-c", "kill -PIPE $$; exit 0")
         self.assertEqual(result.returncode, 128 + 13)
