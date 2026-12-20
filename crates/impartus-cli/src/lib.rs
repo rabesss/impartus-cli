@@ -19,7 +19,7 @@ use impartus_core::downloader::{DownloadLectureOptions, download_lecture};
 use impartus_core::events::{Event, EventLecture, EventType, EventWriter, scrub_text};
 use impartus_core::library::{Library, VerifyOptions};
 use impartus_core::models::{Lecture, select_for_download, select_for_download_ttid_in_scope};
-use impartus_core::player::{PlayerOptions, PlayerSession};
+use impartus_core::player::{PlayerEvent, PlayerOptions, PlayerSession};
 use impartus_core::selection::{AudioFormat, Quality, View};
 use impartus_core::stream::{AudioStreamMode, PlaybackStream, StreamOptions, StreamProgressStore};
 use impartus_core::watch::{CycleResult, WatchOptions, run_watch};
@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use tokio::sync::watch as tokio_watch;
 
 use crate::help::{
@@ -1579,6 +1579,91 @@ fn classify_playback_end(reason: Option<&str>, auth_error: Option<bool>) -> Play
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum PlaybackStep {
+    Continue,
+    Seek(f64),
+    Done { eof: bool },
+    Failed(&'static str),
+}
+
+/// Folds supervised mpv events into playback progress. Playback succeeds
+/// only after a clean `end-file` or `eof-reached`; the IPC stream closing or
+/// a `shutdown` event before that is a failure.
+struct PlaybackTracker {
+    resume_at: Option<f64>,
+    applied_resume: bool,
+    last_pos: f64,
+    duration: f64,
+}
+
+impl PlaybackTracker {
+    fn new(resume_at: Option<f64>, duration: f64) -> Self {
+        Self {
+            resume_at,
+            applied_resume: false,
+            last_pos: 0.0,
+            duration,
+        }
+    }
+
+    fn on_event(&mut self, event: Option<&PlayerEvent>) -> PlaybackStep {
+        let Some(event) = event else {
+            return PlaybackStep::Failed("mpv IPC closed before playback finished");
+        };
+        let number = || event.data.as_ref().and_then(Value::as_f64);
+        match (event.event.as_str(), event.name.as_deref()) {
+            ("property-change", Some("time-pos")) => {
+                let Some(pos) = number() else {
+                    return PlaybackStep::Continue;
+                };
+                self.last_pos = pos;
+                if self.applied_resume {
+                    return PlaybackStep::Continue;
+                }
+                self.applied_resume = true;
+                match self.resume_at {
+                    Some(target) if self.duration <= 0.0 || target < self.duration * 0.95 => {
+                        PlaybackStep::Seek(target)
+                    }
+                    _ => PlaybackStep::Continue,
+                }
+            }
+            ("property-change", Some("duration")) => {
+                if let Some(d) = number().filter(|d| *d > 0.0) {
+                    self.duration = d;
+                }
+                PlaybackStep::Continue
+            }
+            ("property-change", Some("eof-reached"))
+                if event.data.as_ref().and_then(Value::as_bool) == Some(true) =>
+            {
+                PlaybackStep::Done { eof: true }
+            }
+            ("end-file", _) => {
+                match classify_playback_end(event.reason.as_deref(), event.auth_error) {
+                    PlaybackEnd::Continue => PlaybackStep::Continue,
+                    PlaybackEnd::End => PlaybackStep::Done {
+                        eof: event.reason.as_deref() == Some("eof"),
+                    },
+                    PlaybackEnd::Fail(msg) => PlaybackStep::Failed(msg),
+                }
+            }
+            ("shutdown", _) => PlaybackStep::Failed("mpv shut down before playback finished"),
+            _ => PlaybackStep::Continue,
+        }
+    }
+}
+
+/// Turns the status `PlayerSession::close` reports into the playback result.
+fn mpv_exit_result(status: impartus_core::Result<ExitStatus>) -> Result<(), String> {
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("mpv exited with {s}")),
+        Err(e) => Err(format!("mpv did not exit cleanly: {e}")),
+    }
+}
+
 #[cfg(unix)]
 async fn play_supervised_ipc(
     stream: &mut PlaybackStream,
@@ -1601,9 +1686,7 @@ async fn play_supervised_ipc(
         .and_then(|st| st.get(lecture.ttid))
         .filter(|e| !e.completed && e.position_seconds > 5.0)
         .map(|e| e.position_seconds);
-    let mut applied_resume = false;
-    let mut last_pos = 0.0f64;
-    let mut duration = stream.duration_seconds;
+    let mut tracker = PlaybackTracker::new(resume_at, stream.duration_seconds);
     let mut reached_eof = false;
     let mut stream_err: Option<String> = None;
 
@@ -1619,61 +1702,27 @@ async fn play_supervised_ipc(
                 }
             }
             ev = session.client().next_event() => {
-                let Some(event) = ev else {
-                    break;
-                };
-                match event.event.as_str() {
-                    "property-change" => {
-                        match event.name.as_deref() {
-                            Some("time-pos") => {
-                                if let Some(v) = event.data.as_ref().and_then(Value::as_f64) {
-                                    last_pos = v;
-                                    if !applied_resume {
-                                        if let Some(target) = resume_at
-                                            && (duration <= 0.0 || target < duration * 0.95) {
-                                                let _ = session.seek_absolute(target).await;
-                                            }
-                                        applied_resume = true;
-                                    }
-                                }
-                            }
-                            Some("duration") => {
-                                if let Some(v) = event.data.as_ref().and_then(Value::as_f64)
-                                    && v > 0.0 {
-                                        duration = v;
-                                    }
-                            }
-                            Some("eof-reached")
-                                if event.data.as_ref().and_then(Value::as_bool) == Some(true) =>
-                            {
-                                reached_eof = true;
-                                break;
-                            }
-                            _ => {}
-                        }
+                match tracker.on_event(ev.as_ref()) {
+                    PlaybackStep::Continue => {}
+                    PlaybackStep::Seek(target) => {
+                        let _ = session.seek_absolute(target).await;
                     }
-                    "end-file" => {
-                        match classify_playback_end(event.reason.as_deref(), event.auth_error) {
-                            PlaybackEnd::Continue => {}
-                            PlaybackEnd::End => {
-                                reached_eof = event.reason.as_deref() == Some("eof");
-                                break;
-                            }
-                            PlaybackEnd::Fail(msg) => {
-                                stream_err = Some(msg.to_string());
-                                break;
-                            }
-                        }
+                    PlaybackStep::Done { eof } => {
+                        reached_eof = eof;
+                        break;
                     }
-                    "shutdown" => break,
-                    _ => {}
+                    PlaybackStep::Failed(msg) => {
+                        stream_err = Some(msg.to_string());
+                        break;
+                    }
                 }
             }
         }
     }
 
-    let _ = session.close().await;
+    let exit = mpv_exit_result(session.close().await);
 
+    let (last_pos, duration) = (tracker.last_pos, tracker.duration);
     if let Some(store) = progress_store.filter(|_| last_pos > 0.0 || reached_eof) {
         let _ = store
             .upsert(lecture.ttid, last_pos, duration, reached_eof, view, quality)
@@ -1682,10 +1731,10 @@ async fn play_supervised_ipc(
             });
     }
 
-    if let Some(err) = stream_err {
-        return Err(err);
+    match stream_err {
+        Some(err) => Err(err),
+        None => exit,
     }
-    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -1748,7 +1797,140 @@ fn format_err(command: &str, json_mode: bool, exit_code: i32, msg: &str) -> CliO
 
 #[cfg(test)]
 mod tests {
-    use super::{PlaybackEnd, classify_playback_end};
+    use super::{
+        PlaybackEnd, PlaybackStep, PlaybackTracker, classify_playback_end, mpv_exit_result,
+    };
+    use impartus_core::player::{IpcClient, PlayerEvent};
+    use serde_json::{Value, json};
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+
+    fn event(
+        event: &str,
+        name: Option<&str>,
+        data: Option<Value>,
+        reason: Option<&str>,
+    ) -> PlayerEvent {
+        PlayerEvent {
+            event: event.into(),
+            name: name.map(Into::into),
+            data,
+            reason: reason.map(Into::into),
+            auth_error: None,
+        }
+    }
+
+    #[test]
+    fn playback_only_succeeds_after_a_clean_end() {
+        let mut t = PlaybackTracker::new(None, 0.0);
+        assert_eq!(
+            t.on_event(None),
+            PlaybackStep::Failed("mpv IPC closed before playback finished")
+        );
+        assert_eq!(
+            t.on_event(Some(&event("shutdown", None, None, None))),
+            PlaybackStep::Failed("mpv shut down before playback finished")
+        );
+        assert_eq!(
+            t.on_event(Some(&event("end-file", None, None, Some("eof")))),
+            PlaybackStep::Done { eof: true }
+        );
+        assert_eq!(
+            t.on_event(Some(&event("end-file", None, None, Some("quit")))),
+            PlaybackStep::Done { eof: false }
+        );
+        assert_eq!(
+            t.on_event(Some(&event("end-file", None, None, Some("redirect")))),
+            PlaybackStep::Continue
+        );
+        assert_eq!(
+            t.on_event(Some(&event(
+                "property-change",
+                Some("eof-reached"),
+                Some(json!(true)),
+                None
+            ))),
+            PlaybackStep::Done { eof: true }
+        );
+    }
+
+    #[test]
+    fn tracker_seeks_to_the_resume_point_once_and_records_progress() {
+        let mut t = PlaybackTracker::new(Some(120.0), 0.0);
+        let duration = event(
+            "property-change",
+            Some("duration"),
+            Some(json!(600.0)),
+            None,
+        );
+        assert_eq!(t.on_event(Some(&duration)), PlaybackStep::Continue);
+        let pos = |v: f64| event("property-change", Some("time-pos"), Some(json!(v)), None);
+        assert_eq!(t.on_event(Some(&pos(0.5))), PlaybackStep::Seek(120.0));
+        assert_eq!(t.on_event(Some(&pos(121.0))), PlaybackStep::Continue);
+        assert_eq!((t.last_pos, t.duration), (121.0, 600.0));
+
+        let mut near_end = PlaybackTracker::new(Some(590.0), 600.0);
+        assert_eq!(near_end.on_event(Some(&pos(1.0))), PlaybackStep::Continue);
+    }
+
+    async fn drive(frames: &[Value]) -> PlaybackStep {
+        let (ours, mut peer) = tokio::io::duplex(64 * 1024);
+        let (r, w) = tokio::io::split(ours);
+        let client = IpcClient::from_io(r, w, Duration::from_secs(1));
+        for frame in frames {
+            peer.write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        drop(peer);
+        let mut tracker = PlaybackTracker::new(None, 0.0);
+        loop {
+            match tracker.on_event(client.next_event().await.as_ref()) {
+                PlaybackStep::Continue | PlaybackStep::Seek(_) => {}
+                end => return end,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn mpv_crash_or_shutdown_without_end_file_fails_playback() {
+        let progress = json!({ "event": "property-change", "name": "time-pos", "data": 12.5 });
+        assert_eq!(
+            drive(std::slice::from_ref(&progress)).await,
+            PlaybackStep::Failed("mpv IPC closed before playback finished")
+        );
+        assert_eq!(
+            drive(&[progress.clone(), json!({ "event": "shutdown" })]).await,
+            PlaybackStep::Failed("mpv shut down before playback finished")
+        );
+        assert_eq!(
+            drive(&[
+                progress,
+                json!({ "event": "end-file", "reason": "eof" }),
+                json!({ "event": "shutdown" }),
+            ])
+            .await,
+            PlaybackStep::Done { eof: true }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mpv_exit_status_decides_an_otherwise_clean_playback() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        assert_eq!(mpv_exit_result(Ok(ExitStatus::from_raw(0))), Ok(()));
+        let code = mpv_exit_result(Ok(ExitStatus::from_raw(2 << 8))).unwrap_err();
+        assert!(code.contains("exit status: 2"), "{code}");
+        let signal = mpv_exit_result(Ok(ExitStatus::from_raw(11))).unwrap_err();
+        assert!(signal.contains("signal: 11"), "{signal}");
+        let lost = mpv_exit_result(Err(impartus_core::Error::PlayerDisconnected(
+            "mpv did not exit after SIGKILL".into(),
+        )))
+        .unwrap_err();
+        assert!(lost.contains("did not exit after SIGKILL"), "{lost}");
+    }
 
     #[test]
     fn end_file_error_is_not_a_clean_playback_end() {
