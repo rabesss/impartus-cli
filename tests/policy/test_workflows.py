@@ -184,3 +184,14 @@ class LabelSyncTest(unittest.TestCase):
             if "ghaction-github-labeler" in step.get("uses", "")
         ]
         self.assertIs(sync["with"]["skip-delete"], True)
+
+    def test_label_sync_reads_its_config_through_the_api(self):
+        # Labeler v7 ignores `yaml-file` and reads `files` through the API at
+        # the event's commit, so the job needs `contents: read` and no checkout.
+        job = workflow("labels.yml")["jobs"]["sync-labels"]
+        (sync,) = [step for step in steps(job) if "ghaction-github-labeler" in step.get("uses", "")]
+        self.assertEqual(sync["with"]["files"], ".github/labels.yml")
+        self.assertNotIn("yaml-file", sync["with"])
+        self.assertEqual(checkout_steps(job), [])
+        permissions = job.get("permissions", workflow("labels.yml")["permissions"])
+        self.assertEqual(permissions, {"contents": "read", "issues": "write"})
