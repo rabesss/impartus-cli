@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn active_loopback_hls_stream_mounts_dual_view_players_and_scrub_slider() {
-        use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+        use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
         use bytes::Bytes;
         use http::{Request, Response, StatusCode};
         use http_body_util::Full;
@@ -239,7 +239,7 @@ mod tests {
             let mut enc = vec![0u8; RAW_SEGMENT.len() + 32];
             let len = cbc::Encryptor::<aes::Aes128>::new_from_slices(&aes_key, &[0u8; 16])
                 .unwrap()
-                .encrypt_padded_b2b_mut::<Pkcs7>(RAW_SEGMENT, &mut enc)
+                .encrypt_padded_b2b::<Pkcs7>(RAW_SEGMENT, &mut enc)
                 .unwrap()
                 .len();
             enc.truncate(len);

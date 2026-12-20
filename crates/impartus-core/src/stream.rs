@@ -1130,7 +1130,7 @@ impl StreamProgressStore {
                 "invalid stream progress lock file".into(),
             ));
         }
-        fs4::fs_std::FileExt::lock_exclusive(&lock)?;
+        fs4::FileExt::lock(&lock)?;
         let mut latest = Self::load(self.path.clone())?;
         let prev_completed = latest.entries.get(&ttid).is_some_and(|e| e.completed);
         let pos = if position_seconds.is_finite() {
@@ -1235,7 +1235,7 @@ mod tests {
     use crate::config::Config;
     use crate::secrets::SecretString;
     use crate::test_support::private_tempdir as tempdir;
-    use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+    use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn encrypt_aes128_zero_iv(plain: &[u8], key: &[u8; 16]) -> Vec<u8> {
@@ -1243,7 +1243,7 @@ mod tests {
         let mut out = vec![0u8; plain.len() + 16];
         let len = cbc::Encryptor::<aes::Aes128>::new_from_slices(key, &iv)
             .unwrap()
-            .encrypt_padded_b2b_mut::<Pkcs7>(plain, &mut out)
+            .encrypt_padded_b2b::<Pkcs7>(plain, &mut out)
             .unwrap()
             .len();
         out.truncate(len);
