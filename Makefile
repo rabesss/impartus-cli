@@ -95,7 +95,7 @@ security-audit:
 
 security-deny:
 	@$(CARGO) deny --version >/dev/null 2>&1 || { echo "cargo-deny not found, skipping (cargo install --locked cargo-deny)"; exit 0; }; \
-	$(CARGO) deny --locked check bans sources
+	$(CARGO) deny --locked check bans sources && cd gui && $(CARGO) deny --locked check bans sources
 
 security-trivy:
 	@command -v trivy >/dev/null 2>&1 || { echo "trivy not found, skipping"; exit 0; }; \

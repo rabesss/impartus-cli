@@ -26,7 +26,7 @@ pub use error::{Error, Result};
 /// Release builds set `IMPARTUS_BUILD_VERSION` to the release-please version.
 pub const VERSION: &str = match option_env!("IMPARTUS_BUILD_VERSION") {
     Some(version) if !version.is_empty() => version,
-    _ => env!("CARGO_PKG_VERSION"),
+    _ => include_str!("../../../version.txt").trim_ascii(),
 };
 
 #[cfg(test)]

@@ -67,6 +67,13 @@ class SecurityWorkflowTest(unittest.TestCase):
                 self.assertEqual(step.get("if"), "${{ !cancelled() }}")
 
     def test_cargo_deny_checks_sources_and_bans(self):
+        job = find_job(self.security, "Rust Security Analysis")
+        self.assertEqual({step.get("working-directory", ".") for step in steps(job)
+                          if step.get("run") == "cargo deny --locked check bans sources"}, {".", "gui"})
+        gui = read("gui/deny.toml")
+        self.assertIn('unknown-git = "deny"', gui)
+        self.assertIn('required-git-spec = "rev"', gui)
+        self.assertIn('allow-git = ["https://github.com/anomalyco/rune.git"]', gui)
         text = run_text(find_job(self.security, "Rust Security Analysis"))
         self.assertIn("cargo deny --locked check bans sources", text)
         deny = read("deny.toml")

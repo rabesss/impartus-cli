@@ -177,21 +177,27 @@ pub struct Config {
     pub token: SecretString,
     pub token_cache_path: PathBuf,
     pub temp_dir_location: PathBuf,
+    /// Deprecated: use downloadWorkersPerLecture for segment concurrency.
     pub num_workers: usize,
+    /// Deprecated: slide downloads are unsupported.
     pub slides: bool,
     pub audio_only: bool,
     pub audio_format: String,
     pub rate_limit: f64,
     pub api_rate_limit: f64,
+    /// Deprecated: fetching and processing are always pipelined per chunk.
     pub enable_pipeline: bool,
     pub enable_jitter: bool,
     pub skip_no_audio: bool,
     pub download_workers_per_lecture: usize,
+    /// Deprecated: there is no independent decrypt pool.
     pub decrypt_workers_per_lecture: usize,
     pub progress_tracking: ProgressConfig,
     pub http_timeout: String,
     pub retry_budget: String,
+    /// Deprecated: retained for legacy validation, never used to bind a socket.
     pub listen_addr: String,
+    /// Deprecated: cannot enable remote access.
     pub allow_remote_access: bool,
     pub watch: WatchConfig,
 }
@@ -300,25 +306,33 @@ impl Config {
             download_location: &'a Path,
             token_cache_path: &'a Path,
             temp_dir_location: &'a Path,
-            num_workers: usize,
-            slides: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            num_workers: Option<usize>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            slides: Option<bool>,
             audio_only: bool,
             audio_format: &'a str,
             rate_limit: f64,
             api_rate_limit: f64,
-            enable_pipeline: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            enable_pipeline: Option<bool>,
             enable_jitter: bool,
             skip_no_audio: bool,
             download_workers_per_lecture: usize,
-            decrypt_workers_per_lecture: usize,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            decrypt_workers_per_lecture: Option<usize>,
             progress_tracking: &'a ProgressConfig,
             http_timeout: &'a str,
             retry_budget: &'a str,
-            listen_addr: &'a str,
-            allow_remote_access: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            listen_addr: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            allow_remote_access: Option<bool>,
             watch: &'a WatchConfig,
         }
 
+        // Don't introduce deprecated keys into new configs, but preserve legacy choices.
+        let defaults = Self::default();
         let disk = DiskConfig {
             username: &self.username,
             password: self.password.expose_secret(),
@@ -330,22 +344,26 @@ impl Config {
             download_location: &self.download_location,
             token_cache_path: &self.token_cache_path,
             temp_dir_location: &self.temp_dir_location,
-            num_workers: self.num_workers,
-            slides: self.slides,
+            num_workers: (self.num_workers != defaults.num_workers).then_some(self.num_workers),
+            slides: (self.slides != defaults.slides).then_some(self.slides),
             audio_only: self.audio_only,
             audio_format: &self.audio_format,
             rate_limit: self.rate_limit,
             api_rate_limit: self.api_rate_limit,
-            enable_pipeline: self.enable_pipeline,
+            enable_pipeline: (self.enable_pipeline != defaults.enable_pipeline)
+                .then_some(self.enable_pipeline),
             enable_jitter: self.enable_jitter,
             skip_no_audio: self.skip_no_audio,
             download_workers_per_lecture: self.download_workers_per_lecture,
-            decrypt_workers_per_lecture: self.decrypt_workers_per_lecture,
+            decrypt_workers_per_lecture: (self.decrypt_workers_per_lecture
+                != defaults.decrypt_workers_per_lecture)
+                .then_some(self.decrypt_workers_per_lecture),
             progress_tracking: &self.progress_tracking,
             http_timeout: &self.http_timeout,
             retry_budget: &self.retry_budget,
-            listen_addr: &self.listen_addr,
-            allow_remote_access: self.allow_remote_access,
+            listen_addr: (self.listen_addr != defaults.listen_addr).then_some(&self.listen_addr),
+            allow_remote_access: (self.allow_remote_access != defaults.allow_remote_access)
+                .then_some(self.allow_remote_access),
             watch: &self.watch,
         };
 
@@ -960,6 +978,26 @@ pub fn origin_key(url: &Url) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn deprecated_settings_round_trip_without_populating_new_configs() {
+        let dir = crate::test_support::private_tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let legacy = serde_json::json!({"slides":true,"numWorkers":9,"enablePipeline":false,
+            "decryptWorkersPerLecture":2,"listenAddr":"0.0.0.0","allowRemoteAccess":true});
+        Config::default().save(&path).unwrap();
+        let fresh: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut cfg: Config = serde_json::from_value(legacy.clone()).unwrap();
+        cfg.validate_without_credentials().unwrap();
+        cfg.save(&path).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (key, value) in legacy.as_object().unwrap() {
+            assert!(fresh.get(key).is_none());
+            assert_eq!(&saved[key], value);
+        }
+        cfg.allow_remote_access = false;
+        assert!(cfg.validate_without_credentials().is_err());
+    }
 
     #[test]
     fn validates_loopback_ipv6_and_rejects_remote_http_and_userinfo() {

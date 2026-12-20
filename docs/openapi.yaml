@@ -1,0 +1,94 @@
+openapi: 3.0.3
+info:
+  title: Impartus loopback API
+  version: 1.0.0
+  description: >-
+    Local diagnostics and artifact lookup only. Host must be localhost,
+    127.0.0.1 or [::1], optionally with a port. Origin, if supplied, must
+    use HTTP or HTTPS and a loopback host. No remote bind or CORS access.
+servers:
+  - url: http://127.0.0.1:{port}
+    variables:
+      port:
+        default: '8080'
+paths:
+  /api/v1/health:
+    get:
+      operationId: health
+      responses:
+        '200':
+          description: Process liveness, independent of library availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, version]
+                properties:
+                  status: {type: string, enum: [ok]}
+                  service: {type: string, enum: [impartus]}
+                  version: {type: string}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/doctor:
+    get:
+      operationId: doctor
+      description: May create private state directories and write a temporary probe. Details can contain local paths.
+      responses:
+        '200':
+          description: Check results, including failed checks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, checks]
+                properties:
+                  ok: {type: boolean}
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, status, detail]
+                      properties:
+                        name: {type: string}
+                        status: {type: string, enum: [pass, warn, fail]}
+                        detail: {type: string}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500':
+          description: Doctor task failed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /api/v1/library/artifacts:
+    get:
+      operationId: listArtifacts
+      description: Opening the library may create or migrate its SQLite database.
+      responses:
+        '200':
+          description: Artifact IDs, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [artifacts]
+                properties:
+                  artifacts:
+                    type: array
+                    items: {type: string}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503':
+          description: Library unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+components:
+  responses:
+    Forbidden:
+      description: Missing or non-loopback Host, or invalid Origin
+      content:
+        text/plain:
+          schema: {type: string, example: "forbidden\n"}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}

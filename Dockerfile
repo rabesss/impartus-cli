@@ -26,13 +26,14 @@ ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
 WORKDIR /src
 
 COPY Cargo.toml Cargo.lock ./
+COPY version.txt ./
 COPY crates ./crates
 
 ARG VERSION=""
 ARG BUILD_DATE=""
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,id=impartus-target-${TARGETARCH} \
-    IMPARTUS_BUILD_VERSION="$VERSION" IMPARTUS_BUILD_DATE="$BUILD_DATE" \
+    IMPARTUS_BUILD_VERSION="$VERSION" IMPARTUS_BUILD_DATE="${BUILD_DATE:-unknown}" \
     cargo build --release --locked -p impartus-cli --features server --target "$(cat /rust-target)" && \
     install -D -m 0755 "target/$(cat /rust-target)/release/impartus" /out/impartus
 

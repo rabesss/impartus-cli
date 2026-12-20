@@ -4,10 +4,12 @@ import re
 import tomllib
 import unittest
 
-from _repo import ROOT, read, rust_toolchain, tracked_files
+from _repo import ROOT, load_yaml_text, read, rust_toolchain, tracked_files
 
 
 ACTIVE_DOCS = (
+    "AGENTS.md",
+    "docs/operations.md",
     "README.md",
     "CONTRIBUTING.md",
     "REVIEW.md",
@@ -71,6 +73,13 @@ def readme_cli_section() -> str:
 
 
 class CurrentDocsTest(unittest.TestCase):
+    def test_agent_guide_covers_both_workspaces_and_boundaries(self):
+        guide = read("AGENTS.md")
+        for term in ("make lint test", "make lint-gui test-gui", "make policy", "--locked",
+                     "--events", "--json", "loopback", "CONTRIBUTING.md", "REVIEW.md",
+                     "docs/review-checklist.md", "docs/operations.md"):
+            self.assertIn(term, guide)
+
     def test_active_docs_avoid_retired_commands_and_routes(self):
         for path in ACTIVE_DOCS:
             with self.subTest(doc=path):
@@ -189,6 +198,24 @@ class CliDocsTest(unittest.TestCase):
         routes = set(re.findall(r'\.route\("([^"]+)"', server))
         documented = set(re.findall(r"`GET (/api/[^`\s]+)`", read("README.md")))
         self.assertEqual(documented, routes)
+        spec = load_yaml_text(read("docs/openapi.yaml"))
+        self.assertEqual(set(spec["paths"]), routes)
+        self.assertEqual(spec["servers"][0]["url"], "http://127.0.0.1:{port}")
+        for path, item in spec["paths"].items():
+            self.assertEqual(set(item), {"get"})
+            responses = item["get"]["responses"]
+            self.assertEqual(responses["403"], {"$ref": "#/components/responses/Forbidden"})
+            schema = responses["200"]["content"]["application/json"]["schema"]
+            self.assertEqual(set(schema["required"]), set(schema["properties"]))
+            if path.endswith("/artifacts"):
+                self.assertIn("503", responses)
+                self.assertEqual(schema["properties"]["artifacts"]["items"], {"type": "string"})
+            elif path.endswith("/doctor"):
+                self.assertIn("500", responses)
+                self.assertEqual(set(schema["properties"]["checks"]["items"]["required"]),
+                                 {"name", "status", "detail"})
+            else:
+                self.assertEqual(set(schema["required"]), {"service", "status", "version"})
 
 
 if __name__ == "__main__":

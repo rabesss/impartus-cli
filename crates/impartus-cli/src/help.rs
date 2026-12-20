@@ -89,7 +89,7 @@ const DOWNLOAD_FLAGS: &[&str] = &[
     "--end <n>",
     "--quality <720|450|144>",
     "--views <left|right|both>",
-    "--audio-only",
+    "--audio-only[=true|false]",
     "--format <mp3|m4a|aac|opus>",
     "-o, --output <dir>",
     "--skip-no-audio",

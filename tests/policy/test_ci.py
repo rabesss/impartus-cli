@@ -1,9 +1,10 @@
 """The CI workflow keeps the required checks and runs Rust the same way everywhere."""
 
 import re
+import tomllib
 import unittest
 
-from _repo import find_job, read, run_text, rust_toolchain, steps, workflow
+from _repo import find_job, load_yaml_text, read, run_text, rust_toolchain, steps, workflow
 
 REQUIRED_CHECKS = {
     "ci.yml": [
@@ -61,6 +62,32 @@ class CIJobsTest(unittest.TestCase):
 
     def test_default_permissions_are_read_only(self):
         self.assertEqual(self.ci["permissions"], {"contents": "read"})
+
+    def test_minimum_toolchain_matches_workspace(self):
+        job = self.ci["jobs"]["msrv"]
+        floor = tomllib.loads(read("Cargo.toml"))["workspace"]["package"]["rust-version"]
+        self.assertEqual(job["env"]["RUST_TOOLCHAIN"], floor + ".0")
+        self.assertIn("cargo check --locked --workspace --all-features", run_text(job))
+
+    def test_coverage_and_dependency_gates_cover_both_workspaces(self):
+        job = self.ci["jobs"]["coverage"]
+        matrix = job["strategy"]["matrix"]["include"]
+        floors = {item["directory"]: item["lines"] for item in matrix}
+        self.assertGreaterEqual(floors["."], 79)
+        self.assertGreaterEqual(floors["gui"], 67)
+        self.assertEqual(job["defaults"]["run"]["working-directory"], "${{ matrix.directory }}")
+        self.assertIn("cargo machete", run_text(job))
+        self.assertIn("cargo llvm-cov --workspace --locked --all-features --fail-under-lines ${{ matrix.lines }}", run_text(job))
+
+    def test_pre_commit_lints_affected_workspaces(self):
+        repos = load_yaml_text(read(".pre-commit-config.yaml"))["repos"]
+        hooks = {h["entry"]: h for repo in repos if repo["repo"] == "local" for h in repo["hooks"]}
+        for entry, path in [("make lint", "crates/impartus-cli/src/lib.rs"),
+                            ("make lint-gui", "gui/impartus-gui/src/main.rs")]:
+            for source in (path, "crates/impartus-core/src/config.rs", "Cargo.toml", "version.txt"):
+                self.assertRegex(source, hooks[entry]["files"])
+            self.assertFalse(hooks[entry]["pass_filenames"])
+        self.assertIn("--all-features --locked -- -D warnings", read("Makefile"))
 
     def test_lint_runs_fmt_clippy_and_policy_tests(self):
         text = run_text(find_job(self.ci, "Lint"))
@@ -139,7 +166,7 @@ class ToolchainPinTest(unittest.TestCase):
             wf = workflow(name)
             for job_id, job in wf["jobs"].items():
                 text = run_text(job)
-                if not cargo_commands(text) and "cargo fmt" not in text:
+                if not cargo_commands(text) and "cargo fmt" not in text and "cargo llvm-cov" not in text:
                     continue
                 with self.subTest(workflow=name, job=job_id):
                     self.assertIn('rustup toolchain install "$RUST_TOOLCHAIN"', text)

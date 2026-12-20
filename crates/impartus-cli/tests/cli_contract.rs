@@ -360,7 +360,16 @@ async fn optional_api_distinguishes_unavailable_storage_and_retries_initializati
         .json::<Value>()
         .await
         .unwrap();
-    assert!(doctor["checks"].is_array());
+    assert!(doctor["ok"].is_boolean());
+    let checks = doctor["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 7);
+    for check in checks {
+        assert!(check["name"].is_string() && check["detail"].is_string());
+        assert!(matches!(
+            check["status"].as_str(),
+            Some("pass" | "warn" | "fail")
+        ));
+    }
     handle.abort();
 }
 
@@ -400,6 +409,8 @@ async fn optional_axum_server_serves_health_and_library_on_loopback() {
         .await
         .unwrap();
     assert_eq!(health["status"], "ok");
+    assert_eq!(health["service"], "impartus");
+    assert_eq!(health["version"], impartus_core::VERSION);
 
     let arts: Value = reqwest::get(format!("http://{addr}/api/v1/library/artifacts"))
         .await
@@ -417,6 +428,7 @@ async fn optional_axum_server_serves_health_and_library_on_loopback() {
         .await
         .unwrap();
     assert_eq!(poisoned_host.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(poisoned_host.text().await.unwrap(), "forbidden\n");
 
     let poisoned_origin = client
         .get(format!("http://{addr}/api/v1/health"))

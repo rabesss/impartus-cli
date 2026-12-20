@@ -15,6 +15,10 @@
 !/release-please-config.json
 !/version.txt
 !/deny.toml
+!/gui/deny.toml
+!/AGENTS.md
+!/docs/openapi.yaml
+!/scripts/gui-smoke.sh
 
 # Rust workspace (impartus-core, impartus-cli) and isolated Rune GUI workspace.
 # Only sources are re-included: commands run inside a crate can also leave

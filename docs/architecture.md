@@ -52,13 +52,15 @@ pathname-based behaviour. CI builds and tests the workspace on Windows to keep
 those paths compiling and failing safely.
 
 The root workspace declares Rust 1.89 as its floor. CI pins 1.98.1 for
-formatting, lint, tests and release builds and does not test the floor; check
-it with `cargo +1.89.0 check --workspace --locked` on a Unix checkout.
+formatting, lint, tests and release builds. The separate minimum-version job
+runs the equivalent of `cargo +1.89.0 check --locked --workspace --all-features`.
+The GUI uses the pinned toolchain, not the root workspace minimum.
 
 ## Releases
 
 release-please keeps `version.txt`, the changelog and the `impartus-cli-v*`
 tags. Release builds set `IMPARTUS_BUILD_VERSION` and `IMPARTUS_BUILD_DATE`,
 which `impartus_core::VERSION` and `impartus version` report; local builds fall
-back to the crate version. The Packages workflow builds, scans and smoke-tests
+back to `version.txt`. Cargo package versions are internal, not release tags.
+The static Linux CLI and native glibc GUI ship separately. The Packages workflow builds, scans and smoke-tests
 the multi-platform container image before publishing it to GHCR.

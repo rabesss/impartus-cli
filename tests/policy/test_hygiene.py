@@ -159,7 +159,7 @@ class ConfigDocsTest(unittest.TestCase):
         }
         for key in sample:
             with self.subTest(field=key):
-                self.assertNotIn("Not used yet", rows.get(key, ""))
+                self.assertNotIn("Deprecated", rows.get(key, ""))
 
     def test_readme_marks_config_fields_the_code_ignores(self):
         config = read("crates/impartus-core/src/config.rs")
@@ -189,9 +189,9 @@ class ConfigDocsTest(unittest.TestCase):
             wired = any(re.search(rf"\.{name}\b", code) for name in readers)
             with self.subTest(field=key):
                 self.assertEqual(
-                    "Not used yet" not in row,
+                    "Deprecated" not in row,
                     wired,
-                    f"README row for {key} must say 'Not used yet' exactly when no code reads it",
+                    f"README row for {key} must say 'Deprecated' exactly when no code reads it",
                 )
 
     def test_readme_documents_every_environment_override(self):

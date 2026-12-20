@@ -15,6 +15,7 @@ class ReleasePleaseTest(unittest.TestCase):
     def test_version_file_matches_the_manifest(self):
         manifest = json.loads(read(".release-please-manifest.json"))
         self.assertEqual(read("version.txt").strip(), manifest["."])
+        self.assertIn("COPY version.txt ./", read("Dockerfile"))
 
     def test_config_uses_the_simple_strategy_without_stale_files(self):
         config = json.loads(read("release-please-config.json"))
@@ -51,6 +52,18 @@ class ReleaseBinariesTest(unittest.TestCase):
     def test_version_is_validated_before_use(self):
         text = run_text(self.job)
         self.assertIn(r'^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$', text)
+
+    def test_native_gui_stays_out_of_worker_archives(self):
+        cli = run_text(self.job)
+        self.assertIn('impartus_${VERSION}_${OS}_${ARCH}.tar.gz', cli)
+        self.assertIn('test "$(wc -c < "$BINARY")" -le 16777216', cli)
+        self.assertNotIn("impartus-gui", cli)
+        gui = self.release["jobs"]["build-gui"]
+        self.assertEqual(gui["env"]["RUST_TOOLCHAIN"], self.job["env"]["RUST_TOOLCHAIN"])
+        self.assertIn("bash scripts/gui-smoke.sh", run_text(gui))
+        self.assertIn("impartus-gui_${version}_linux_amd64.tar.gz", run_text(gui))
+        uploads = [s for s in steps(gui) if "gh release upload" in s.get("run", "")]
+        self.assertEqual([s["if"] for s in uploads], ["needs.release-please.outputs.release_created == 'true'"])
 
     def test_assets_upload_only_for_a_created_release(self):
         upload = [s for s in steps(self.job) if s.get("name") == "Upload Release Asset"]

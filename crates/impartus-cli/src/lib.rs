@@ -2,6 +2,7 @@
 
 pub mod help;
 pub mod json_envelope;
+mod progress;
 #[cfg(feature = "server")]
 pub mod server;
 
@@ -15,7 +16,6 @@ use impartus_core::config::{
     parse_go_duration, resolve_default_config_path,
 };
 use impartus_core::doctor::{DoctorOptions, run_doctor};
-use impartus_core::downloader::{DownloadLectureOptions, download_lecture};
 use impartus_core::events::{Event, EventLecture, EventType, EventWriter, scrub_text};
 use impartus_core::library::{Library, VerifyOptions};
 use impartus_core::models::{Lecture, select_for_download, select_for_download_ttid_in_scope};
@@ -208,8 +208,8 @@ enum Commands {
         quality: Option<String>,
         #[arg(long = "views")]
         views: Option<String>,
-        #[arg(long = "audio-only")]
-        audio_only: bool,
+        #[arg(long = "audio-only", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        audio_only: Option<bool>,
         #[arg(long = "format")]
         format: Option<String>,
         #[arg(short = 'o', long = "output")]
@@ -545,7 +545,7 @@ async fn run_with_event_stream<W: Write + Send>(
                 CliOutcome::ok_stdout(emit_json(&env))
             } else {
                 CliOutcome::ok_stdout(format!(
-                    "{} {} ({})\n",
+                    "{0} {1} ({2})\nVersion: {1}\n",
                     payload.name, payload.version, payload.build_date
                 ))
             }
@@ -687,8 +687,8 @@ async fn run_with_event_stream<W: Write + Send>(
             if let Some(v) = views {
                 cfg.views = v;
             }
-            if audio_only {
-                cfg.audio_only = true;
+            if let Some(value) = audio_only {
+                cfg.audio_only = value;
             }
             if let Some(f) = format {
                 cfg.audio_format = f;
@@ -852,17 +852,7 @@ async fn run_with_event_stream<W: Write + Send>(
                     record_event_error(w.emit(ev), &mut delivery_error);
                 }
 
-                match download_lecture(
-                    &client,
-                    &cfg,
-                    lec,
-                    DownloadLectureOptions {
-                        producer: default_producer(),
-                        ..Default::default()
-                    },
-                )
-                .await
-                {
+                match progress::download(&client, &cfg, lec, !json_mode && !events).await {
                     Ok(done) => {
                         let paths: Vec<String> =
                             done.manifest.files.iter().map(|f| f.path.clone()).collect();
@@ -925,6 +915,10 @@ async fn run_with_event_stream<W: Write + Send>(
             }
 
             if let Some(w) = event_writer {
+                if first_err.is_none() && output_paths.iter().any(|path| scrub_text(path) != *path)
+                {
+                    first_err = Some("cannot report a redacted artifact path safely".into());
+                }
                 if let Some(err_msg) = &first_err {
                     record_event_error(
                         w.emit(Event::failure(&job_id, "download", err_msg, Utc::now())),
@@ -1804,6 +1798,34 @@ mod tests {
     use serde_json::{Value, json};
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn audio_override_does_not_consume_global_flags() {
+        use clap::Parser;
+        for (flag, expected) in [
+            (None, None),
+            (Some("--audio-only"), Some(true)),
+            (Some("--audio-only=true"), Some(true)),
+            (Some("--audio-only=false"), Some(false)),
+        ] {
+            let args = ["download", "-s", "1", "-S", "2"]
+                .into_iter()
+                .chain(flag)
+                .chain(["--json"])
+                .map(String::from)
+                .collect::<Vec<_>>();
+            let (args, json) = super::json_envelope::strip_global_json_flag(&args);
+            assert!(json);
+            let super::Commands::Download { audio_only, .. } =
+                super::Cli::try_parse_from(std::iter::once("impartus".into()).chain(args))
+                    .unwrap()
+                    .command
+            else {
+                panic!()
+            };
+            assert_eq!(audio_only, expected);
+        }
+    }
 
     fn event(
         event: &str,
