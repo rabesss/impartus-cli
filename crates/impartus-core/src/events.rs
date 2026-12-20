@@ -188,8 +188,8 @@ impl Event {
     }
 }
 
-/// Drop the entire diagnostic when it includes a credential label. Trying to
-/// infer where a quoted, multiline, or combined header value ends is unsafe.
+/// Words that name a credential. A diagnostic that assigns one is dropped
+/// whole: inferring where a quoted, multiline, or combined value ends is unsafe.
 fn credential_label(word: &str) -> bool {
     is_sensitive_key(word)
         || matches!(
@@ -206,8 +206,47 @@ fn credential_label(word: &str) -> bool {
         )
 }
 
+const MAX_SCRUB_INPUT_BYTES: usize = 64 * 1024;
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '+' | '/' | '=')
+}
+
+/// True when a credential label is used as a label rather than as a word in
+/// prose: `token=...`, `"password": ...`, `X-Api-Key: ...`, `Bearer abc`, or
+/// `Basic dXNlcjpw`. Lecture titles such as "Public Key Cryptography" or
+/// messages such as "username and password are required" are kept.
+fn assigns_credential(label: &str, after: &str) -> bool {
+    let trimmed = after.trim_start_matches(|c: char| c.is_whitespace() || c == '"' || c == '\'');
+    if trimmed.starts_with('=') || trimmed.starts_with(':') {
+        return true;
+    }
+    let lower = label.to_ascii_lowercase();
+    if lower != "bearer" && lower != "basic" {
+        return false;
+    }
+    if !after.starts_with(|c: char| c.is_whitespace()) {
+        return false;
+    }
+    let value: String = after
+        .trim_start()
+        .chars()
+        .take_while(|c| is_token_char(*c))
+        .collect();
+    if value.is_empty() {
+        return false;
+    }
+    lower == "bearer"
+        || value.chars().skip(1).any(|c| {
+            c.is_ascii_digit() || c.is_ascii_uppercase() || matches!(c, '+' | '/' | '=' | '_')
+        })
+}
+
 /// Scrubs free-form diagnostics before NDJSON emission or durable storage.
 pub fn scrub_text(input: &str) -> String {
+    if input.len() > MAX_SCRUB_INPUT_BYTES {
+        return "REDACTED".into();
+    }
     let mut out = String::with_capacity(input.len());
     let mut chars = input.char_indices().peekable();
     while let Some((idx, ch)) = chars.peek().copied() {
@@ -237,7 +276,7 @@ pub fn scrub_text(input: &str) -> String {
                 .find(|c: char| !c.is_ascii_alphanumeric())
                 .unwrap_or(rest.len());
             let word = &rest[..end];
-            if credential_label(word) {
+            if credential_label(word) && assigns_credential(word, &rest[end..]) {
                 return "REDACTED".into();
             }
             out.push_str(word);
@@ -449,6 +488,43 @@ mod tests {
             assert_eq!(value["details"]["count"], 7);
             assert_eq!(value["error"], "REDACTED");
         }
+    }
+
+    #[test]
+    fn prose_that_mentions_credential_words_is_kept() {
+        for message in [
+            "username and password are required",
+            "Public Key Cryptography",
+            "Basic Algorithms",
+            "Digital Signature schemes",
+            "invalid playlist key format",
+            "lecture-07-key-exchange.mp4",
+        ] {
+            assert_eq!(scrub_text(message), message);
+        }
+    }
+
+    #[test]
+    fn labelled_credentials_are_dropped_whole() {
+        for message in [
+            "token=abc",
+            "invalid token: abc",
+            "password : 'hunter2'",
+            "Authorization Basic dXNlcjpwYXNz",
+            "basic Zm9vOmJhcg==",
+            "failed with Bearer abc.def",
+        ] {
+            assert_eq!(scrub_text(message), "REDACTED", "{message}");
+        }
+    }
+
+    #[test]
+    fn oversized_diagnostics_are_dropped() {
+        assert_eq!(
+            scrub_text(&"a".repeat(MAX_SCRUB_INPUT_BYTES + 1)),
+            "REDACTED"
+        );
+        assert_eq!(scrub_text(&"a".repeat(64)), "a".repeat(64));
     }
 
     #[test]

@@ -1306,7 +1306,11 @@ pub struct ClaimedWatchJob {
 }
 
 fn same_output_plan(left: &ExpectedArtifact, right: &ExpectedArtifact) -> bool {
-    if left.selection != right.selection || left.files.len() != right.files.len() {
+    if left.lecture != right.lecture
+        || left.producer != right.producer
+        || left.selection != right.selection
+        || left.files.len() != right.files.len()
+    {
         return false;
     }
     left.files.iter().zip(&right.files).all(|(l, r)| {
@@ -1559,15 +1563,15 @@ fn verify_single_file(row: &StoredFileRow, opts: VerifyOptions) -> FileVerificat
         return fv;
     }
 
-    if opts.container {
-        if let Err(e) = verify_container_signature(&mut file, path, &row.container) {
-            fv.status = match e {
-                Error::ContainerMismatch { .. } => FileStatus::ContainerMismatch,
-                _ => FileStatus::Unreadable,
-            };
-            fv.error = e.to_string();
-            return fv;
-        }
+    if opts.container
+        && let Err(e) = verify_container_signature(&mut file, path, &row.container)
+    {
+        fv.status = match e {
+            Error::ContainerMismatch { .. } => FileStatus::ContainerMismatch,
+            _ => FileStatus::Unreadable,
+        };
+        fv.error = e.to_string();
+        return fv;
     }
 
     if opts.hash {
@@ -2434,5 +2438,34 @@ mod tests {
         );
         let ranks = lib.watch_failure_ranks().unwrap();
         assert_eq!(ranks.get(&superseded.logical_artifact_id).copied(), Some(1));
+    }
+
+    #[test]
+    fn claim_watch_job_does_not_reuse_a_plan_from_another_producer_or_lecture() {
+        let dir = tempdir().unwrap();
+        let output = dir.path().join("out.mp4");
+        let expected = video_expected(sample_lecture(), &output);
+        let mut lib = Library::open(&dir.path().join("library.db")).unwrap();
+
+        let first = lib.claim_watch_job(expected.clone()).unwrap();
+        lib.mark_running_jobs_recoverable(JobKind::Watch).unwrap();
+        let mut upgraded = expected.clone();
+        upgraded.producer.version = "9.9.9".into();
+        let second = lib.claim_watch_job(upgraded).unwrap();
+        assert!(!second.reused);
+        assert_eq!(
+            lib.get_job(&first.job_id).unwrap().status,
+            JobStatus::Failed
+        );
+
+        lib.mark_running_jobs_recoverable(JobKind::Watch).unwrap();
+        let mut renamed = expected;
+        renamed.lecture.topic = "renamed".into();
+        let third = lib.claim_watch_job(renamed).unwrap();
+        assert!(!third.reused);
+        assert_eq!(
+            lib.get_job(&second.job_id).unwrap().status,
+            JobStatus::Failed
+        );
     }
 }

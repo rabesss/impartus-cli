@@ -159,10 +159,10 @@ fn record_event_error(
     result: impartus_core::error::Result<()>,
     delivery_error: &mut Option<String>,
 ) {
-    if let Err(e) = result {
-        if delivery_error.is_none() {
-            *delivery_error = Some(scrub_text(&e.to_string()));
-        }
+    if let Err(e) = result
+        && delivery_error.is_none()
+    {
+        *delivery_error = Some(scrub_text(&e.to_string()));
     }
 }
 
@@ -334,7 +334,7 @@ fn emit_json<T: Serialize>(env: &JsonEnvelope<T>) -> String {
 fn default_producer() -> Producer {
     Producer {
         name: "impartus-cli".into(),
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: impartus_core::VERSION.into(),
     }
 }
 
@@ -465,7 +465,10 @@ async fn run_with_event_stream<W: Write + Send>(
     raw_args: &[String],
     mut event_stream: Option<W>,
 ) -> CliOutcome {
-    let (args, json_mode) = strip_global_json_flag(raw_args);
+    let (mut args, json_mode) = strip_global_json_flag(raw_args);
+    if matches!(args.as_slice(), [flag] if flag == "--version" || flag == "-v") {
+        args = vec!["version".to_string()];
+    }
 
     // No-arg behavior: `--json` emits root capability envelope; bare invocation prints help to stderr and exits 2.
     if args.is_empty() {
@@ -534,7 +537,7 @@ async fn run_with_event_stream<W: Write + Send>(
         Commands::Version => {
             let payload = VersionPayload {
                 name: "impartus",
-                version: env!("CARGO_PKG_VERSION"),
+                version: impartus_core::VERSION,
                 build_date: option_env!("IMPARTUS_BUILD_DATE").unwrap_or("unknown"),
             };
             if json_mode {
@@ -770,6 +773,7 @@ async fn run_with_event_stream<W: Write + Send>(
             }
 
             let mut first_err: Option<String> = None;
+            let mut to_download: Vec<(&Lecture, String)> = Vec::with_capacity(selected.len());
             for lec in &selected {
                 let identity = Identity {
                     institute_id: lec.institute_id,
@@ -783,38 +787,60 @@ async fn run_with_event_stream<W: Write + Send>(
                 };
                 let aid = identity.artifact_id().unwrap_or_default();
 
-                if reuse_verified && !aid.is_empty() {
-                    if let Some(lib) = lib_opt.as_mut() {
-                        if let Ok(Some(existing)) = lib.get_manifest(&aid) {
-                            let ok = lib
-                                .verify(
-                                    &aid,
-                                    VerifyOptions {
-                                        hash: false,
-                                        container: false,
-                                        latest_materialization: true,
-                                    },
-                                )
-                                .map(|v| v.ok)
-                                .unwrap_or(false);
-                            if ok {
-                                let paths: Vec<String> =
-                                    existing.files.iter().map(|f| f.path.clone()).collect();
-                                output_paths.extend(paths.clone());
-                                outcomes.push(LectureOutcome {
-                                    ttid: lec.ttid,
-                                    artifact_id: aid,
-                                    outcome: "reused",
-                                    paths,
-                                    reason: "verified in local library".into(),
-                                });
-                                artifacts.push(existing);
-                                continue;
-                            }
+                if reuse_verified
+                    && !aid.is_empty()
+                    && let Some(lib) = lib_opt.as_mut()
+                    && let Ok(Some(existing)) = lib.get_manifest(&aid)
+                {
+                    let ok = lib
+                        .verify(
+                            &aid,
+                            VerifyOptions {
+                                hash: true,
+                                container: true,
+                                latest_materialization: true,
+                            },
+                        )
+                        .map(|v| v.ok)
+                        .unwrap_or(false);
+                    if ok {
+                        let paths: Vec<String> =
+                            existing.files.iter().map(|f| f.path.clone()).collect();
+                        if let Some(w) = event_writer.as_mut() {
+                            let lecture = EventLecture {
+                                ttid: lec.ttid,
+                                seq_no: lec.seq_no,
+                                topic: lec.topic.clone(),
+                            };
+                            let mut ev = Event::new(EventType::LectureStarted, &job_id, "download");
+                            ev.artifact_id = aid.clone();
+                            ev.lecture = Some(lecture.clone());
+                            record_event_error(w.emit(ev), &mut delivery_error);
+                            let mut ev =
+                                Event::new(EventType::LectureCompleted, &job_id, "download");
+                            ev.artifact_id = aid.clone();
+                            ev.lecture = Some(lecture);
+                            ev.artifact = Some(existing.clone());
+                            ev.outputs = paths.clone();
+                            ev.details = Some(serde_json::json!({"stage": "artifact_reused"}));
+                            record_event_error(w.emit(ev), &mut delivery_error);
                         }
+                        output_paths.extend(paths.clone());
+                        outcomes.push(LectureOutcome {
+                            ttid: lec.ttid,
+                            artifact_id: aid,
+                            outcome: "reused",
+                            paths,
+                            reason: "verified in local library".into(),
+                        });
+                        artifacts.push(existing);
+                        continue;
                     }
                 }
+                to_download.push((lec, aid));
+            }
 
+            for (lec, aid) in to_download {
                 if let Some(w) = event_writer.as_mut() {
                     let mut ev = Event::new(EventType::LectureStarted, &job_id, "download");
                     ev.artifact_id = aid.clone();
@@ -841,19 +867,23 @@ async fn run_with_event_stream<W: Write + Send>(
                         let paths: Vec<String> =
                             done.manifest.files.iter().map(|f| f.path.clone()).collect();
                         output_paths.extend(paths.clone());
-                        if let Some(lib) = lib_opt.as_mut() {
-                            if let Err(e) = lib.record_manifest(&done.manifest) {
-                                library_recorded = false;
-                                warnings.push(format!(
+                        let library_failure = match lib_opt.as_mut() {
+                            Some(lib) => lib.record_manifest(&done.manifest).err().map(|e| {
+                                format!(
                                     "download completed but local library was not updated: {}",
                                     scrub_text(&e.to_string())
-                                ));
-                            }
-                        } else {
-                            library_recorded = false;
-                            warnings.push(
+                                )
+                            }),
+                            None => Some(
                                 "download completed but local library could not be opened".into(),
-                            );
+                            ),
+                        };
+                        if let Some(failure) = library_failure {
+                            library_recorded = false;
+                            if event_writer.is_some() && first_err.is_none() {
+                                first_err = Some(failure.clone());
+                            }
+                            warnings.push(failure);
                         }
                         if let Some(w) = event_writer.as_mut() {
                             let mut ev =
@@ -1599,21 +1629,19 @@ async fn play_supervised_ipc(
                                 if let Some(v) = event.data.as_ref().and_then(Value::as_f64) {
                                     last_pos = v;
                                     if !applied_resume {
-                                        if let Some(target) = resume_at {
-                                            if duration <= 0.0 || target < duration * 0.95 {
+                                        if let Some(target) = resume_at
+                                            && (duration <= 0.0 || target < duration * 0.95) {
                                                 let _ = session.seek_absolute(target).await;
                                             }
-                                        }
                                         applied_resume = true;
                                     }
                                 }
                             }
                             Some("duration") => {
-                                if let Some(v) = event.data.as_ref().and_then(Value::as_f64) {
-                                    if v > 0.0 {
+                                if let Some(v) = event.data.as_ref().and_then(Value::as_f64)
+                                    && v > 0.0 {
                                         duration = v;
                                     }
-                                }
                             }
                             Some("eof-reached")
                                 if event.data.as_ref().and_then(Value::as_bool) == Some(true) =>
@@ -1673,8 +1701,8 @@ async fn play_supervised_ipc(
 }
 
 async fn play_legacy_mpv(stream: &mut PlaybackStream) -> Result<(), String> {
-    let mut child = tokio::process::Command::new("mpv")
-        .args(["--no-config", "--", &stream.master_url])
+    let mut child = impartus_core::process::command("mpv")
+        .args(["--no-config", "--load-scripts=no", "--", &stream.master_url])
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())

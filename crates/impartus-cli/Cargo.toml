@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Thin, TUI-free Rust CLI and optional loopback REST server powered by impartus-core."
 
 [[bin]]

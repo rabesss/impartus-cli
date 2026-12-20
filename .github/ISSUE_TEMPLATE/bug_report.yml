@@ -57,7 +57,7 @@ body:
     attributes:
       label: Version
       description: What version of the CLI are you running?
-      placeholder: "Run `./impartus version` to check"
+      placeholder: "Run `impartus version` to check"
     validations:
       required: true
       
@@ -68,11 +68,11 @@ body:
       description: Please provide your environment details
       placeholder: |
         - OS: [e.g. Ubuntu 22.04, macOS 14, Windows 11]
-        - Go version: [e.g. 1.24.0]
+        - Install method: [release binary, container image, cargo install]
         - ffmpeg version: [e.g. 5.1.2]
       value: |
         - OS:
-        - Go version:
+        - Install method:
         - ffmpeg version:
     validations:
       required: true

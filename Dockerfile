@@ -1,42 +1,52 @@
 # syntax=docker/dockerfile:1.7
 
-# The golang tag must match the Go version in go.mod (the `go` line, or a
-# `toolchain` line if one is added); container_build_test.go enforces it. Bump
-# both, plus the digest, in one change.
+# The rust tag must match RUST_TOOLCHAIN in .github/workflows/ci.yml;
+# tests/policy enforces it. Bump both, plus the digest, in one change.
 # The build stage runs on the build host and cross-compiles for each target
-# platform, so arm64 images do not compile Go under QEMU.
-FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0 AS build
+# platform, so arm64 images do not compile Rust under QEMU.
+FROM --platform=$BUILDPLATFORM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS build
 
-ARG VERSION=dev
-ARG BUILD_DATE=""
+ARG TARGETARCH
+RUN case "$TARGETARCH" in \
+      amd64) echo x86_64-unknown-linux-gnu > /rust-target; gcc_pkg=gcc-x86-64-linux-gnu; libc_pkg=libc6-dev-amd64-cross ;; \
+      arm64) echo aarch64-unknown-linux-gnu > /rust-target; gcc_pkg=gcc-aarch64-linux-gnu; libc_pkg=libc6-dev-arm64-cross ;; \
+      *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac && \
+    if [ "$(dpkg --print-architecture)" != "$TARGETARCH" ]; then \
+      apt-get update && apt-get install --no-install-recommends -y "$gcc_pkg" "$libc_pkg" && \
+      rm -rf /var/lib/apt/lists/*; \
+    fi && \
+    rustup target add "$(cat /rust-target)"
+
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
+    CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 
 WORKDIR /src
 
-COPY go.mod go.sum ./
-RUN go mod download
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 
-COPY . .
-
-# Declared after go mod download so that layer is shared by every target platform.
-ARG TARGETOS TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-	go build -trimpath \
-	-ldflags "-s -w \
-	  -X github.com/rabesss/impartus-cli/internal/buildinfo.Version=${VERSION} \
-	  -X github.com/rabesss/impartus-cli/internal/buildinfo.Date=${BUILD_DATE}" \
-	-o /out/impartus .
+ARG VERSION=""
+ARG BUILD_DATE=""
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target,id=impartus-target-${TARGETARCH} \
+    IMPARTUS_BUILD_VERSION="$VERSION" IMPARTUS_BUILD_DATE="$BUILD_DATE" \
+    cargo build --release --locked -p impartus-cli --features server --target "$(cat /rust-target)" && \
+    install -D -m 0755 "target/$(cat /rust-target)/release/impartus" /out/impartus
 
 # Dated tag plus digest so Dependabot sees each Debian point refresh as a new
 # version. A rolling bookworm-slim tag let one closed digest PR suppress every
 # later update (#304).
 FROM debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
-ARG VERSION=dev
+ARG VERSION=""
 ARG BUILD_DATE=""
 ARG COMMIT=unknown
 
 LABEL org.opencontainers.image.title="impartus-cli"
-LABEL org.opencontainers.image.description="CLI and HTTP API for downloading Impartus lecture recordings."
+LABEL org.opencontainers.image.description="Rust CLI and loopback HTTP API for downloading Impartus lecture recordings."
 LABEL org.opencontainers.image.url="https://github.com/rabesss/impartus-cli"
 LABEL org.opencontainers.image.source="https://github.com/rabesss/impartus-cli"
 LABEL org.opencontainers.image.licenses="MIT"
@@ -57,8 +67,6 @@ RUN useradd --create-home --shell /usr/sbin/nologin impartus && \
 WORKDIR /work
 
 COPY --from=build /out/impartus /usr/local/bin/impartus
-
-EXPOSE 8080
 
 USER impartus
 

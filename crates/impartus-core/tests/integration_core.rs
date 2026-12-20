@@ -70,6 +70,11 @@ async fn login_writes_0600_cache_and_strict_media_origins_refuses_unlisted() {
         let mode = std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
+    #[cfg(not(unix))]
+    assert!(
+        !cache.exists(),
+        "non-Unix builds must not persist the session token"
+    );
 
     // Strict media origin refusal happens before sending any request.
     let unlisted = Url::parse("https://unlisted-cdn.example.com/seg0.ts").unwrap();
@@ -294,6 +299,7 @@ async fn download_lecture_resumes_failed_workspace_and_cleans_on_success() {
     .await;
 
     let mut cfg = Config {
+        retry_budget: "0s".into(),
         username: "u@example.com".into(),
         password: SecretString::from("p".to_string()),
         base_url: format!("{base}/api"),
@@ -390,4 +396,14 @@ async fn download_lecture_resumes_failed_workspace_and_cleans_on_success() {
         .await
         .expect("mock server should have served exactly four requests")
         .unwrap();
+}
+
+#[cfg(not(unix))]
+#[test]
+fn private_library_state_fails_closed_off_unix() {
+    let dir = tempdir().unwrap();
+    let Err(err) = impartus_core::library::Library::open(&dir.path().join("library.db")) else {
+        panic!("library opened without Unix permission checks");
+    };
+    assert!(matches!(err, Error::InvalidConfig(_)), "{err}");
 }

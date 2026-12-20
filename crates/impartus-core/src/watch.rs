@@ -58,7 +58,7 @@ impl Default for WatchOptions {
             ffmpeg_bin: None,
             producer: Producer {
                 name: "impartus-cli".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
+                version: crate::VERSION.into(),
             },
             job_id: Uuid::new_v4().to_string(),
         }
@@ -743,7 +743,10 @@ async fn process_watch_lecture<W: Write + Send>(
                 return Ok(LectureOutcome::Canceled);
             }
             Some(Ok(done)) => {
-                lib.complete_job_with_manifest(&job_id, &done.manifest)?;
+                if let Err(e) = lib.complete_job_with_manifest(&job_id, &done.manifest) {
+                    last_err = Some(e);
+                    break;
+                }
                 if let Some(writer) = event_writer.as_deref_mut() {
                     let mut ev = Event::new(EventType::LectureCompleted, &opts.job_id, "watch");
                     ev.artifact_id = done.manifest.artifact_id.clone();
@@ -872,6 +875,9 @@ mod tests {
             password: SecretString::from("p".to_string()),
             download_location: dir.join("dl"),
             temp_dir_location: dir.join("temp"),
+            api_rate_limit: 20.0,
+            enable_jitter: false,
+            retry_budget: "0s".into(),
             ..Default::default()
         }
     }

@@ -30,29 +30,20 @@ repos:
       - id: forbid-submodules
         description: Forbid git submodules
 
-  # Go-specific checks
-  - repo: https://github.com/dnephin/pre-commit-golang
-    rev: v0.5.1
-    hooks:
-      - id: go-fmt
-        description: Run gofmt on Go files
-      - id: go-imports
-        description: Run goimports on Go files
-      - id: go-mod-tidy
-        description: Run go mod tidy
-      - id: go-unit-tests
-        description: Run Go unit tests
-        pass_filenames: false
-
-  # Lint with golangci-lint (mirrors CI lint gate; uses .golangci.yml)
+  # Rust checks (mirror the CI Lint job)
   - repo: local
     hooks:
-      - id: golangci-lint
-        name: golangci-lint
-        description: Run golangci-lint to match CI before commit
-        entry: golangci-lint run --timeout 5m
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all --check
         language: system
-        types: [go]
+        types: [rust]
+        pass_filenames: false
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --all-targets --workspace --locked -- -D warnings
+        language: system
+        types: [rust]
         pass_filenames: false
 
   # Secret scanning

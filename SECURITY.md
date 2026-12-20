@@ -14,8 +14,8 @@ Changes to these areas need careful review:
 
 - authentication handling
 - local API server authorization
-- download job creation and idempotency
-- WebSocket event payloads
+- the media origin policy (which origins receive the session token)
+- watch job recording and artifact commits
 - path handling and output filenames
 - FFmpeg invocation and media pipeline behavior
 - mpv process supervision, JSON IPC socket ownership, and loopback capability URLs

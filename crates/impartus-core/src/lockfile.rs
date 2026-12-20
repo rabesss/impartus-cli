@@ -42,12 +42,17 @@ impl LockFile {
 
         if let Some(parent) = abs.parent().filter(|p| !p.as_os_str().is_empty()) {
             if !parent.exists() {
-                fs::create_dir_all(parent)?;
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
+                    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+                    fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(parent)?;
                     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
                 }
+                #[cfg(not(unix))]
+                fs::create_dir_all(parent)?;
             }
             let parent_meta = fs::symlink_metadata(parent)?;
             if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
@@ -58,13 +63,13 @@ impl LockFile {
             }
         }
 
-        if let Ok(meta) = fs::symlink_metadata(&abs) {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(Error::InvalidConfig(format!(
-                    "lockfile path must not be a symlink or non-regular file: {}",
-                    abs.display()
-                )));
-            }
+        if let Ok(meta) = fs::symlink_metadata(&abs)
+            && (meta.file_type().is_symlink() || !meta.is_file())
+        {
+            return Err(Error::InvalidConfig(format!(
+                "lockfile path must not be a symlink or non-regular file: {}",
+                abs.display()
+            )));
         }
 
         #[cfg(unix)]

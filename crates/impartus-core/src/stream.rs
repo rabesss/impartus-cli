@@ -23,7 +23,6 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
-use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 use url::Url;
@@ -90,7 +89,7 @@ pub fn gstreamer_supports_aac() -> bool {
     {
         static HAS_AAC: LazyLock<bool> = LazyLock::new(|| {
             ["avdec_aac", "faad", "fdkaacdec"].iter().any(|plugin| {
-                std::process::Command::new("gst-inspect-1.0")
+                crate::process::blocking_command("gst-inspect-1.0")
                     .arg(plugin)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -106,7 +105,7 @@ pub fn gstreamer_supports_aac() -> bool {
 
 fn ffmpeg_available() -> bool {
     static HAS_FFMPEG: LazyLock<bool> = LazyLock::new(|| {
-        std::process::Command::new("ffmpeg")
+        crate::process::blocking_command("ffmpeg")
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -253,10 +252,10 @@ impl LruSegmentCache {
             || self.entries.len() >= self.max_segments)
             && !self.order.is_empty()
         {
-            if let Some(evict_key) = self.order.pop_front() {
-                if let Some(evicted) = self.entries.remove(&evict_key) {
-                    self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
-                }
+            if let Some(evict_key) = self.order.pop_front()
+                && let Some(evicted) = self.entries.remove(&evict_key)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
             }
         }
         self.total_bytes = self.total_bytes.saturating_add(value.len());
@@ -359,8 +358,11 @@ impl ProxyState {
                         tokio::spawn(async move {
                             let outcome = state.compute_segment(view, idx).await;
                             if let SegmentFetchOutcome::Ok(bytes) = &outcome {
+                                // Shutdown flags closed before it clears the cache, so
+                                // checking under the lock keeps decrypted bytes out of it.
+                                let mut cache = state.cache.lock().await;
                                 if !state.is_closed() {
-                                    state.cache.lock().await.insert(key, bytes.clone());
+                                    cache.insert(key, bytes.clone());
                                 }
                             }
                             state.in_flight.lock().await.remove(&key);
@@ -371,10 +373,10 @@ impl ProxyState {
                 }
             };
 
-            if rx.wait_for(|v| v.is_some()).await.is_ok() {
-                if let Some(outcome) = rx.borrow().clone() {
-                    return outcome;
-                }
+            if rx.wait_for(|v| v.is_some()).await.is_ok()
+                && let Some(outcome) = rx.borrow().clone()
+            {
+                return outcome;
             }
             let mut map = self.in_flight.lock().await;
             if map
@@ -469,13 +471,13 @@ impl ProxyState {
             }
         };
 
-        if let Some(key) = key_copy {
-            if let Err(e) = decrypt_aes_in_place(&mut data, key.as_slice()) {
-                return SegmentFetchOutcome::Err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("failed to decrypt segment: {e}"),
-                );
-            }
+        if let Some(key) = key_copy
+            && let Err(e) = decrypt_aes_in_place(&mut data, key.as_slice())
+        {
+            return SegmentFetchOutcome::Err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to decrypt segment: {e}"),
+            );
         }
 
         if self.audio_mode == AudioStreamMode::TranscodeMp3 {
@@ -552,7 +554,7 @@ impl PlaybackStream {
 
         let key_slot = match playlist.key_url.as_deref() {
             Some(url) if !url.is_empty() => {
-                let key = client.fetch_decryption_key(url).await?;
+                let key = client.fetch_playback_key(url).await?;
                 KeySlot::encrypted(key)
             }
             _ => KeySlot::clear(),
@@ -927,9 +929,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 async fn transcode_ts_audio_to_mp3(ffmpeg_bin: &Path, input: Vec<u8>) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
 
-    let mut child = Command::new(ffmpeg_bin)
-        .env_remove("IMPARTUS_USERNAME")
-        .env_remove("IMPARTUS_PASSWORD")
+    let mut child = crate::process::command(ffmpeg_bin)
         .args([
             "-hide_banner",
             "-loglevel",
@@ -981,23 +981,29 @@ async fn transcode_ts_audio_to_mp3(ffmpeg_bin: &Path, input: Vec<u8>) -> Result<
     let run = async {
         let mut out = Vec::new();
         let mut err = Vec::new();
+        // Neither pipe may be left full: ffmpeg would block on it and the
+        // other read would never see EOF.
         let read_out = async {
             (&mut stdout)
                 .take(MAX_SEGMENT_BYTES as u64 + 1)
                 .read_to_end(&mut out)
-                .await
+                .await?;
+            if out.len() > MAX_SEGMENT_BYTES {
+                let _ = child.start_kill();
+            }
+            Ok::<_, std::io::Error>(())
         };
         let read_err = async {
             (&mut stderr)
                 .take(MAX_FFMPEG_STDERR_BYTES as u64)
                 .read_to_end(&mut err)
-                .await
+                .await?;
+            tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await
         };
         let (r_out, r_err) = tokio::join!(read_out, read_err);
         r_out?;
         r_err?;
         if out.len() > MAX_SEGMENT_BYTES {
-            let _ = child.start_kill();
             return Err(Error::Ffmpeg(
                 "ffmpeg output exceeds the segment size limit".into(),
             ));
@@ -1154,12 +1160,12 @@ impl StreamProgressStore {
     }
 
     fn save(&self) -> Result<()> {
-        if let Ok(meta) = fs::symlink_metadata(&self.path) {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(Error::InvalidConfig(
-                    "refusing to write stream progress over symlink or non-regular file".into(),
-                ));
-            }
+        if let Ok(meta) = fs::symlink_metadata(&self.path)
+            && (meta.file_type().is_symlink() || !meta.is_file())
+        {
+            return Err(Error::InvalidConfig(
+                "refusing to write stream progress over symlink or non-regular file".into(),
+            ));
         }
         let parent = self
             .path
@@ -1560,5 +1566,44 @@ mod tests {
             SegmentFetchOutcome::Err(StatusCode::SERVICE_UNAVAILABLE, _)
         ));
         origin.abort();
+    }
+
+    #[cfg(unix)]
+    fn fake_ffmpeg(dir: &Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("ffmpeg");
+        std::fs::write(&path, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transcode_survives_ffmpeg_stderr_beyond_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_ffmpeg(dir.path(), "head -c 1048576 /dev/zero >&2\nprintf done");
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            transcode_ts_audio_to_mp3(&bin, vec![0u8; 188]),
+        )
+        .await
+        .expect("a chatty ffmpeg must not stall the transcode")
+        .unwrap();
+        assert_eq!(out, b"done");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transcode_kills_ffmpeg_that_overflows_stdout() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_ffmpeg(dir.path(), "exec cat /dev/zero");
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            transcode_ts_audio_to_mp3(&bin, vec![0u8; 188]),
+        )
+        .await
+        .expect("an endless ffmpeg must be stopped at the size limit")
+        .unwrap_err();
+        assert!(err.to_string().contains("segment size limit"), "{err}");
     }
 }

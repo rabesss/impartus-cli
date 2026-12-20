@@ -14,6 +14,7 @@ use crate::config::{Config, is_loopback_url, origin_key, validate_base_url, vali
 use crate::crypto::derive_decryption_key;
 use crate::error::{Error, Result};
 use crate::models::{Course, Lecture, LoginResponse, ParsedPlaylist, StreamInfo};
+use crate::retry::{Backoff, Pacer, retry_after, retryable_status, transient_error};
 use crate::secrets::{
     ExposeSecret, SecretString, displayable_origin, normalize_bearer_token, redact_credentials,
     redact_token, redact_url, withhold_bearer_from_url,
@@ -21,6 +22,7 @@ use crate::secrets::{
 use crate::selection::Quality;
 
 const MAX_REDIRECTS: usize = 10;
+const PLAYBACK_KEY_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_PLAYLIST_SEGMENTS: usize = 50_000;
 pub const MAX_MEDIA_SEGMENT_BYTES: usize = 50 * 1024 * 1024;
 pub const MAX_PLAYLIST_BYTES: usize = 10 * 1024 * 1024;
@@ -36,6 +38,10 @@ pub struct ImpartusClient {
     allowed_origins: Arc<HashSet<String>>,
     strict_media_origins: bool,
     token: Arc<RwLock<Option<SecretString>>>,
+    retry_budget: std::time::Duration,
+    jitter: bool,
+    api_pacer: Arc<Pacer>,
+    media_pacer: Arc<Pacer>,
 }
 
 impl ImpartusClient {
@@ -60,6 +66,10 @@ impl ImpartusClient {
             allowed_origins: Arc::new(allowed_origins),
             strict_media_origins: cfg.strict_media_origins,
             token: Arc::new(RwLock::new(None)),
+            retry_budget: cfg.retry_budget_duration()?,
+            jitter: cfg.enable_jitter,
+            api_pacer: Arc::new(Pacer::per_second(cfg.api_rate_limit)),
+            media_pacer: Arc::new(Pacer::per_second(cfg.rate_limit)),
         })
     }
 
@@ -94,11 +104,10 @@ impl ImpartusClient {
         if let Ok(Some(cached)) = tokio::task::spawn_blocking(move || read_token_cache(&cache_path))
             .await
             .map_err(|e| Error::Http(e.to_string()))?
+            && self.validate_token(&cached).await.unwrap_or(false)
         {
-            if self.validate_token(&cached).await.unwrap_or(false) {
-                *self.token.write().await = Some(cached);
-                return Ok(true);
-            }
+            *self.token.write().await = Some(cached);
+            return Ok(true);
         }
         Ok(false)
     }
@@ -128,6 +137,7 @@ impl ImpartusClient {
         });
         let creds = [username, password.expose_secret()];
 
+        self.api_pacer.wait(self.jitter).await;
         let resp = self
             .http
             .post(url)
@@ -192,6 +202,7 @@ impl ImpartusClient {
 
     async fn validate_token(&self, token: &SecretString) -> Result<bool> {
         let url = self.endpoint("user/profile")?;
+        self.api_pacer.wait(self.jitter).await;
         let resp = self
             .http
             .get(url)
@@ -205,6 +216,7 @@ impl ImpartusClient {
     pub async fn get_courses(&self) -> Result<Vec<Course>> {
         let token = self.require_token().await?;
         let url = self.endpoint("subjects")?;
+        self.api_pacer.wait(self.jitter).await;
         let resp = self
             .http
             .get(url)
@@ -219,6 +231,7 @@ impl ImpartusClient {
     pub async fn get_lectures(&self, subject_id: i64, session_id: i64) -> Result<Vec<Lecture>> {
         let token = self.require_token().await?;
         let url = self.endpoint(&format!("subjects/{subject_id}/lectures/{session_id}"))?;
+        self.api_pacer.wait(self.jitter).await;
         let resp = self
             .http
             .get(url)
@@ -280,8 +293,25 @@ impl ImpartusClient {
 
     /// Fetches and derives the zeroized AES decryption key from an Impartus HLS `#EXT-X-KEY` URI.
     pub async fn fetch_decryption_key(&self, key_url: &str) -> Result<Zeroizing<Vec<u8>>> {
+        self.fetch_key_within(key_url, self.retry_budget).await
+    }
+
+    /// Like [`Self::fetch_decryption_key`], but a waiting player gives up on
+    /// transient failures after 15 seconds of backoff.
+    pub async fn fetch_playback_key(&self, key_url: &str) -> Result<Zeroizing<Vec<u8>>> {
+        self.fetch_key_within(key_url, self.retry_budget.min(PLAYBACK_KEY_RETRY_BUDGET))
+            .await
+    }
+
+    async fn fetch_key_within(
+        &self,
+        key_url: &str,
+        budget: std::time::Duration,
+    ) -> Result<Zeroizing<Vec<u8>>> {
         let parsed = Url::parse(key_url)?;
-        let (raw, _) = self.fetch_media(&parsed, MAX_KEY_RESPONSE_BYTES).await?;
+        let (raw, _) = self
+            .fetch_media_within(&parsed, MAX_KEY_RESPONSE_BYTES, budget)
+            .await?;
         derive_decryption_key(&raw)
     }
 
@@ -310,17 +340,32 @@ impl ImpartusClient {
         initial_url: &Url,
         max_bytes: usize,
     ) -> Result<(Zeroizing<Vec<u8>>, Url)> {
+        self.fetch_media_within(initial_url, max_bytes, self.retry_budget)
+            .await
+    }
+
+    async fn fetch_media_within(
+        &self,
+        initial_url: &Url,
+        max_bytes: usize,
+        retry_budget: std::time::Duration,
+    ) -> Result<(Zeroizing<Vec<u8>>, Url)> {
         let token = self.require_token().await?;
+        let mut backoff = Backoff::new(retry_budget, self.jitter);
         let label = |origin: &str| {
             displayable_origin(origin, &token).unwrap_or_else(|| "[redacted origin]".into())
         };
         let initial_origin = origin_key(initial_url);
         let mut current_url = initial_url.clone();
+        // Once an unlisted origin has answered, it chose every later hop, so
+        // a redirect back to a listed origin must not gain the session.
+        let mut touched_unlisted = false;
 
         for hop in 0..=MAX_REDIRECTS {
             validate_media_url(&current_url)?;
             let origin = origin_key(&current_url);
-            let is_allowed = self.allowed_origins.contains(&origin);
+            let is_allowed = !touched_unlisted && self.allowed_origins.contains(&origin);
+            touched_unlisted |= !self.allowed_origins.contains(&origin);
 
             if !is_allowed && self.strict_media_origins {
                 return Err(Error::StrictMediaOriginRefused {
@@ -339,12 +384,31 @@ impl ImpartusClient {
                 })?
             };
 
-            let mut req = self.http.get(request_url.clone());
-            if is_allowed {
-                req = req.headers(auth_headers(&token)?);
-            }
-
-            let resp = req.send().await.map_err(|e| http_error(e, &token))?;
+            let headers = if is_allowed {
+                auth_headers(&token)?
+            } else {
+                HeaderMap::new()
+            };
+            let resp = loop {
+                self.media_pacer.wait(false).await;
+                let sent = self
+                    .http
+                    .get(request_url.clone())
+                    .headers(headers.clone())
+                    .send()
+                    .await;
+                let delay = match &sent {
+                    Ok(resp) if retryable_status(resp.status().as_u16()) => {
+                        backoff.next_delay(retry_after(resp.headers()))
+                    }
+                    Err(e) if transient_error(e) => backoff.next_delay(None),
+                    _ => None,
+                };
+                match delay {
+                    Some(delay) => tokio::time::sleep(delay).await,
+                    None => break sent.map_err(|e| http_error(e, &token))?,
+                }
+            };
             let status = resp.status().as_u16();
 
             if resp.status().is_redirection() {
@@ -608,10 +672,10 @@ pub fn select_stream_by_quality(
     if let Some(found) = streams.iter().find(|s| s.quality == target_str) {
         return Ok(found);
     }
-    if target == Quality::P450 {
-        if let Some(found) = streams.iter().find(|s| s.quality == "480") {
-            return Ok(found);
-        }
+    if target == Quality::P450
+        && let Some(found) = streams.iter().find(|s| s.quality == "480")
+    {
+        return Ok(found);
     }
     if audio_only {
         return Ok(&streams[0]);
@@ -901,33 +965,24 @@ fn read_token_cache(path: &Path) -> Result<Option<SecretString>> {
     }
     #[cfg(not(unix))]
     {
-        let meta = match fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(_) => return Ok(None),
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Ok(None);
-        }
-        let raw = match fs::read_to_string(path) {
-            Ok(r) => r,
-            Err(_) => return Ok(None),
-        };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(SecretString::from(trimmed.to_string())))
-        }
+        let _ = path;
+        Ok(None)
     }
 }
 
 fn write_token_cache(path: &Path, token: &SecretString) -> Result<()> {
-    if let Ok(existing) = fs::symlink_metadata(path) {
-        if existing.file_type().is_symlink() || !existing.is_file() {
-            return Err(Error::InvalidConfig(
-                "refusing to write token cache over symlink or non-regular file".into(),
-            ));
-        }
+    if cfg!(not(unix)) {
+        // Without an owner-only DACL the cache would be readable by other
+        // local accounts, so non-Unix builds keep the session in memory only.
+        let _ = (path, token);
+        return Ok(());
+    }
+    if let Ok(existing) = fs::symlink_metadata(path)
+        && (existing.file_type().is_symlink() || !existing.is_file())
+    {
+        return Err(Error::InvalidConfig(
+            "refusing to write token cache over symlink or non-regular file".into(),
+        ));
     }
     let parent = path
         .parent()
@@ -957,10 +1012,6 @@ fn write_token_cache(path: &Path, token: &SecretString) -> Result<()> {
                     "failed to enforce 0600 permissions on token cache".into(),
                 ));
             }
-        }
-        #[cfg(not(unix))]
-        {
-            fs::write(&tmp, token.expose_secret().as_bytes())?;
         }
         fs::rename(&tmp, path)?;
         Ok(())

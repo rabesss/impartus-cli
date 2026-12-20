@@ -5,165 +5,135 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.98.1
 
 jobs:
-  review:
-    name: PR Review
-    runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-      pull-requests: write
-      checks: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: 'go.mod'
-          cache: true
-
-      - name: Run golangci-lint with reviewdog
-        uses: reviewdog/action-golangci-lint@284129a3ac23bc5d8ac1522e0b6511df74a8836d # v2
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          golangci_lint_version: v2.12.1
-          golangci_lint_flags: "--config=.golangci.yml --timeout=5m"
-          reporter: github-pr-review
-          filter_mode: diff_context
-          fail_level: error
-
-      - name: Check for TODO/FIXME tech debt
-        run: |
-          echo "## Tech Debt Analysis" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          TODOS=$(grep -r --include="*.go" -l "TODO:\|FIXME:\|BUG:\|HACK:" . 2>/dev/null | grep -v vendor | head -20 || true)
-          if [ -n "$TODOS" ]; then
-            echo "Files with tech debt markers:" >> $GITHUB_STEP_SUMMARY
-            echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-            echo "$TODOS" >> $GITHUB_STEP_SUMMARY
-            echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "No tech debt markers found." >> $GITHUB_STEP_SUMMARY
-          fi
-
   lint:
     name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: 'go.mod'
-          cache: true
+          persist-credentials: false
 
-      - name: Install golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets --workspace --locked -- -D warnings
+
+      - name: cargo clippy (all features)
+        run: cargo clippy --all-targets --workspace --all-features --locked -- -D warnings
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          version: v2.12.1
-          args: --timeout=5m
+          python-version: '3.13'
+
+      - name: Repository policy tests
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r tests/policy/requirements.txt
+          python -m unittest discover -s tests/policy -v
 
   test:
     name: Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: 'go.mod'
-          cache: true
+          persist-credentials: false
 
-      - name: Install gotestsum
-        run: go install gotest.tools/gotestsum@latest
-
-      - name: Run race detector across concurrent packages
+      - name: Install Rust toolchain
         run: |
-          set -euo pipefail
-          PACKAGE_LIST=$(go list ./...)
-          mapfile -t RACE_PACKAGES < <(printf '%s' "$PACKAGE_LIST" | grep -v '/internal/secrets$')
-          (( ${#RACE_PACKAGES[@]} > 0 )) || { echo "::error::No packages selected for the race detector"; exit 1; }
-          go test -race -count=1 -timeout 5m "${RACE_PACKAGES[@]}"
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
 
-      - name: Run tests with coverage
-        run: |
-          gotestsum --format=short-verbose --jsonfile=test-results.json -- -cover -coverprofile=coverage.out -timeout 5m ./...
-          
-          # Extract and display coverage summary
-          echo "## Test Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          go tool cover -func=coverage.out | tail -1 >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          
-          # Show test timing from JSON results
-          echo "### Test Timing" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          jq -r 'select(.Action=="pass" or .Action=="fail") | "\(.Test // .Package) \(.Action) \(.Elapsed)s"' test-results.json 2>/dev/null | head -30 >> $GITHUB_STEP_SUMMARY || true
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          
-          # Enforce minimum coverage threshold (40%)
-          COVERAGE=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
-          echo "Total coverage: ${COVERAGE}%"
-          if ! awk -v value="$COVERAGE" 'BEGIN { exit !(value ~ /^[0-9]+([.][0-9]+)?$/) }'; then
-            echo "::error::Could not extract a numeric aggregate coverage value: ${COVERAGE:-<empty>}"
-            exit 1
-          fi
-          if ! awk -v value="$COVERAGE" 'BEGIN { exit !(value >= 40) }'; then
-            echo "::error::Coverage ${COVERAGE}% is below 40% threshold"
-            exit 1
-          fi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Upload coverage artifact
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: coverage-report
-          path: coverage.out
-          retention-days: 7
+      - name: cargo test
+        run: cargo test --workspace --locked
 
-      - name: Upload coverage to Codecov
-        if: github.event_name == 'push'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          files: ./coverage.out
-          flags: unittests
-          name: impartus-cli-coverage
-          fail_ci_if_error: false
-          verbose: true
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-
-      - name: Run go mod tidy check
-        run: |
-          go mod tidy
-          git diff --exit-code go.mod go.sum
+      - name: cargo test (all features)
+        run: cargo test --workspace --all-features --locked
 
   windows-token-cache:
     name: Windows token-cache security
     runs-on: windows-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: 'go.mod'
-          cache: true
+          persist-credentials: false
 
-      - name: Run Windows credential-cache regressions
-        run: go test ./internal/client -count=1 -v
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo build (Windows, all targets)
+        run: cargo build --workspace --all-targets --locked
+
+      # Private library state, scratch workspaces and player IPC are Unix-only
+      # and fail closed here; these suites cover the Windows behaviour.
+      - name: cargo test (Windows)
+        run: |
+          cargo test --locked --no-fail-fast -p impartus-core --test integration_core --test media_fetch --test sample_config
+          cargo test --locked --no-fail-fast -p impartus-core --lib -- library::tests::unsupported_targets_do_not_create_library_state
+          cargo test --locked --no-fail-fast -p impartus-cli --test cli_contract
+
+  gui:
+    name: GUI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: gui
+          shared-key: gui
+
+      - name: cargo fmt (gui)
+        working-directory: gui
+        run: cargo fmt --all --check
+
+      - name: cargo clippy (gui)
+        working-directory: gui
+        run: cargo clippy --all-targets --workspace --locked -- -D warnings
+
+      - name: cargo test (gui)
+        working-directory: gui
+        run: cargo test --workspace --locked
 
   container-permissions:
     name: Container permissions
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,153 +159,20 @@ jobs:
     needs: [lint, test]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: 'go.mod'
-          cache: true
+          persist-credentials: false
 
-      - name: Build
-        run: go build -o impartus .
-
-  quality-gate:
-    name: Quality Gate
-    runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    env:
-      DESLOPPIFY_BIN: ${{ github.workspace }}/.venv-desloppify/bin/desloppify
-      DESLOPPIFY_GOLANGCI_LINT_REAL: ${{ github.workspace }}/.venv-desloppify/bin/golangci-lint
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: 'go.mod'
-          cache: true
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-
-      - name: Install project-local desloppify
-        run: make quality-gate-install
-
-      - name: Install golangci-lint for Desloppify
+      - name: Install Rust toolchain
         run: |
-          GOBIN="$PWD/.venv-desloppify/bin" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.1
-          "$DESLOPPIFY_GOLANGCI_LINT_REAL" --version
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
 
-      - name: Test quality gate tooling
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo build (release)
+        run: cargo build --release --locked -p impartus-cli --features server
+
+      - name: Run the release binary
         run: |
-          bash scripts/test-desloppify-golangci-lint-adapter.sh
-          bash scripts/test-quality-gate.sh
-
-      - name: Run desloppify quality gate
-        run: |
-          set +e
-          OUTPUT=$(QUALITY_MIN_SCORE=80 bash scripts/run-quality-gate.sh 2>&1)
-          GATE_EXIT=$?
-          set -e
-          printf '%s\n' "$OUTPUT"
-          printf '%s\n' "$OUTPUT" > desloppify-report.txt
-
-          {
-            echo "## Desloppify Quality Gate"
-            echo ""
-            echo '```text'
-            printf '%s\n' "$OUTPUT" | tail -100
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          exit "$GATE_EXIT"
-
-      - name: Upload quality scan artifacts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: desloppify-report
-          path: |
-            desloppify-report.txt
-            query.json
-            .desloppify/
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Show next prioritized items
-        if: always()
-        run: |
-          echo "## Next Priorities" >> "$GITHUB_STEP_SUMMARY"
-          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
-          "$DESLOPPIFY_BIN" next 2>&1 | head -30 >> "$GITHUB_STEP_SUMMARY" || true
-          echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"
-
-  docs:
-    name: Documentation
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: 'go.mod'
-          cache: true
-
-      - name: Generate documentation table of contents
-        run: |
-          echo "## Documentation Generation" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          
-          # Generate/update TOC for markdown files using Go-based generator
-          for file in README.md CONTRIBUTING.md SECURITY.md docs/*.md; do
-            if [ -f "$file" ]; then
-              echo "Processing: $file" >> $GITHUB_STEP_SUMMARY
-              go run scripts/generate-toc.go "$file" 2>&1 || true
-            fi
-          done
-          
-          # Check if TOC was updated
-          if git diff --quiet; then
-            echo "✓ Documentation TOC is up to date" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "Updated documentation TOC files:" >> $GITHUB_STEP_SUMMARY
-            git diff --stat >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "Note: Run 'go run scripts/generate-toc.go <file>' to update table of contents" >> $GITHUB_STEP_SUMMARY
-          fi
-
-      - name: Check markdown links
-        run: |
-          pip install markdown-link-check || true
-          
-          # Check for broken links in markdown files (basic check)
-          echo "## Markdown Link Validation" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          
-          BROKEN_LINKS=""
-          for file in README.md CONTRIBUTING.md SECURITY.md docs/*.md; do
-            if [ -f "$file" ]; then
-              # Check for internal file links that might be broken
-              INTERNAL_LINKS=$(grep -oP '\[.*?\]\(.*?\.go\)' "$file" 2>/dev/null || true)
-              if [ -n "$INTERNAL_LINKS" ]; then
-                while IFS= read -r link; do
-                  TARGET=$(echo "$link" | grep -oP '\(.*?\.go\)' | tr -d '()')
-                  if [ -n "$TARGET" ] && [ ! -f "$TARGET" ]; then
-                    BROKEN_LINKS="$BROKEN_LINKS\n$file: $TARGET"
-                  fi
-                done <<< "$INTERNAL_LINKS"
-              fi
-            fi
-          done
-          
-          if [ -n "$BROKEN_LINKS" ]; then
-            echo "Potential issues found:" >> $GITHUB_STEP_SUMMARY
-            echo "```" >> $GITHUB_STEP_SUMMARY
-            echo -e "$BROKEN_LINKS" >> $GITHUB_STEP_SUMMARY
-            echo "```" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "✓ No broken internal file links detected" >> $GITHUB_STEP_SUMMARY
-          fi
+          target/release/impartus --help
+          target/release/impartus version --json

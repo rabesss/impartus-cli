@@ -5,7 +5,9 @@
 [allowlist]
 description = "Allowlisted paths and regexes for test files, documentation, sample configs, and placeholder credentials"
 paths = [
-    '''^.*_test\.go$''',
+    '''^crates/[^/]+/tests/.*\.rs$''',
+    '''^gui/impartus-gui/tests/.*\.rs$''',
+    '''^tests/policy/.*\.py$''',
     '''^.*\.md$''',
     '''^.*sample\.config\.json$''',
     '''^.*\.env\.example$''',

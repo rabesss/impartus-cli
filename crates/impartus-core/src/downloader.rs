@@ -440,15 +440,23 @@ pub async fn write_local_m3u8(
     durations: &[f64],
 ) -> Result<()> {
     let manifest_dir = manifest_path.parent();
-    let mut content = String::from(
-        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-ALLOW-CACHE:YES\n#EXT-X-TARGETDURATION:11\n#EXT-X-KEY:METHOD=NONE\n",
+    let segment_durations: Vec<f64> = (0..chunks.len())
+        .map(|idx| {
+            durations
+                .get(idx)
+                .copied()
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .unwrap_or(1.0)
+        })
+        .collect();
+    let target = segment_durations
+        .iter()
+        .fold(1.0_f64, |max, d| max.max(*d))
+        .ceil() as u64;
+    let mut content = format!(
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-ALLOW-CACHE:YES\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-KEY:METHOD=NONE\n",
     );
-    for (idx, chunk) in chunks.iter().enumerate() {
-        let dur = durations
-            .get(idx)
-            .copied()
-            .filter(|d| *d > 0.0)
-            .unwrap_or(1.0);
+    for (chunk, dur) in chunks.iter().zip(&segment_durations) {
         content.push_str(&format!("#EXTINF:{dur:.3},\n"));
         let entry = manifest_dir
             .and_then(|dir| chunk.strip_prefix(dir).ok())
@@ -640,11 +648,7 @@ struct ResumeMeta {
 }
 
 fn private_child(bin: &Path) -> Command {
-    let mut child = Command::new(bin);
-    child
-        .env_remove("IMPARTUS_USERNAME")
-        .env_remove("IMPARTUS_PASSWORD");
-    child
+    crate::process::command(bin)
 }
 
 struct ResumeState {
@@ -1060,7 +1064,7 @@ impl Default for DownloadLectureOptions<'_> {
             ffmpeg_bin: None,
             producer: Producer {
                 name: "impartus-cli".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
+                version: crate::VERSION.into(),
             },
             produced_at: None,
             events: None,
@@ -1356,6 +1360,13 @@ mod tests {
         assert!(!raw.contains("\r\n"));
         assert!(raw.contains("#EXTINF:10.500,\nv0_00000.ts\n"));
         assert!(raw.contains("#EXTINF:9.250,\nv0_00001.ts\n"));
+        assert!(raw.contains("#EXT-X-TARGETDURATION:11\n"));
+
+        write_local_m3u8(&manifest, &chunks, &[12.2, 4.0])
+            .await
+            .unwrap();
+        let raw = std::fs::read_to_string(&manifest).unwrap();
+        assert!(raw.contains("#EXT-X-TARGETDURATION:13\n"), "{raw}");
         assert!(raw.ends_with("#EXT-X-ENDLIST\n"));
     }
 

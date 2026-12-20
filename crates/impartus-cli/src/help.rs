@@ -287,14 +287,14 @@ pub fn resolve_help(args: &[String]) -> HelpResolution {
         return HelpResolution::None;
     }
 
-    if args[0] == "library" {
-        if let Some(sub) = args.get(1).filter(|s| !s.starts_with('-')) {
-            let dotted = format!("library.{sub}");
-            return match command_help(&dotted) {
-                Some(p) => HelpResolution::Command(p),
-                None => HelpResolution::Error(format!("unknown library subcommand: {sub}")),
-            };
-        }
+    if args[0] == "library"
+        && let Some(sub) = args.get(1).filter(|s| !s.starts_with('-'))
+    {
+        let dotted = format!("library.{sub}");
+        return match command_help(&dotted) {
+            Some(p) => HelpResolution::Command(p),
+            None => HelpResolution::Error(format!("unknown library subcommand: {sub}")),
+        };
     }
 
     match command_help(&args[0]) {

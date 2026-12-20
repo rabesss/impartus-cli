@@ -284,10 +284,9 @@ impl IpcClient {
                                 // Sanitize raw file_error out of public events; only classify 401/403.
                                 if let Some(raw_err) =
                                     parsed.get("file_error").and_then(Value::as_str)
+                                    && (raw_err.contains("401") || raw_err.contains("403"))
                                 {
-                                    if raw_err.contains("401") || raw_err.contains("403") {
-                                        ev.auth_error = Some(true);
-                                    }
+                                    ev.auth_error = Some(true);
                                 }
                             }
                             events_bg.push(ev).await;
@@ -536,7 +535,11 @@ fn reserve_runtime_socket(runtime_base: Option<&Path>) -> Result<ReservedRuntime
         };
 
         if !dir.exists() {
-            fs::create_dir_all(&dir)?;
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)?;
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         }
         let meta = fs::symlink_metadata(&dir)?;
@@ -608,7 +611,7 @@ impl PlayerSession {
         use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
         let runtime = reserve_runtime_socket(opts.runtime_base.as_deref())?;
-        let mut cmd = tokio::process::Command::new(&opts.mpv_bin);
+        let mut cmd = crate::process::command(&opts.mpv_bin);
         cmd.args([
             "--idle=yes",
             "--no-config",
@@ -629,8 +632,6 @@ impl PlayerSession {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .env_remove("IMPARTUS_USERNAME")
-            .env_remove("IMPARTUS_PASSWORD")
             .kill_on_drop(true);
         cmd.process_group(0);
 
@@ -653,15 +654,14 @@ impl PlayerSession {
                     "mpv exited before IPC ready ({status})"
                 )));
             }
-            if let Ok(meta) = fs::symlink_metadata(&runtime.socket_path) {
-                if meta.file_type().is_socket() && meta.uid() == uid {
-                    let _ = fs::set_permissions(
-                        &runtime.socket_path,
-                        fs::Permissions::from_mode(0o600),
-                    );
-                    if let Ok(s) = tokio::net::UnixStream::connect(&runtime.socket_path).await {
-                        break s;
-                    }
+            if let Ok(meta) = fs::symlink_metadata(&runtime.socket_path)
+                && meta.file_type().is_socket()
+                && meta.uid() == uid
+            {
+                let _ =
+                    fs::set_permissions(&runtime.socket_path, fs::Permissions::from_mode(0o600));
+                if let Ok(s) = tokio::net::UnixStream::connect(&runtime.socket_path).await {
+                    break s;
                 }
             }
             if Instant::now() >= deadline {
