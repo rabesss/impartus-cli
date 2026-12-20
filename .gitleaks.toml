@@ -1,6 +1,9 @@
 # Gitleaks configuration for secret scanning
 # https://github.com/gitleaks/gitleaks
 
+[extend]
+useDefault = true
+
 # Allowlist for common false positives
 [allowlist]
 description = "Allowlisted paths and regexes for test files, documentation, sample configs, and placeholder credentials"
