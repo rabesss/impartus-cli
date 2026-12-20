@@ -26,20 +26,20 @@ repos:
       - id: forbid-submodules
         description: Forbid git submodules
 
-  # Rust checks (mirror the CI Lint job)
+  # Changes to the shared core also affect the GUI.
   - repo: local
     hooks:
-      - id: cargo-fmt
-        name: cargo fmt
-        entry: cargo fmt --all --check
+      - id: cargo-lint
+        name: CLI and core (default and server)
+        entry: make lint
         language: system
-        types: [rust]
+        files: ^(crates/.*\.rs|(?:crates/[^/]+/)?Cargo\.(toml|lock)|version\.txt)$
         pass_filenames: false
-      - id: cargo-clippy
-        name: cargo clippy
-        entry: cargo clippy --all-targets --workspace --locked -- -D warnings
+      - id: cargo-lint-gui
+        name: Native GUI
+        entry: make lint-gui
         language: system
-        types: [rust]
+        files: ^(gui/.*(?:\.rs|Cargo\.(toml|lock))|crates/impartus-core/.*(?:\.rs|Cargo\.toml)|Cargo\.toml|version\.txt)$
         pass_filenames: false
 
   # Secret scanning

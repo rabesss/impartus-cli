@@ -132,13 +132,21 @@ This copies `sample.config.json` to `config.json` with owner-only permissions
 | `retryBudget` | string | No | `"3m"` | Total backoff time one media chunk, stream info, playlist or key request may spend retrying 408, 429, 5xx, timeouts and connection resets (0s-30m; `0s` disables retries). Playback key requests cap it at 15s. Other 4xx responses are never retried |
 | `enableJitter` | bool | No | `true` | Add up to 250ms of random delay before API requests and randomize retry backoff |
 | `watch` | object | No | disabled | Durable watch settings (see [Watch options](#watch-options)) |
-| `slides` | bool | No | `false` | Not used yet; accepted so existing configs keep loading |
-| `numWorkers` | int | No | `5` | Not used yet; accepted and validated (1-50) |
-| `enablePipeline` | bool | No | `true` | Not used yet; accepted so existing configs keep loading |
-| `decryptWorkersPerLecture` | int | No | `4` | Not used yet; accepted and validated (1-10) |
-| `listenAddr` | string | No | `"127.0.0.1"` | Not used yet: `impartus serve` always binds 127.0.0.1. A non-loopback value is rejected unless `allowRemoteAccess` is `true` |
-| `allowRemoteAccess` | bool | No | `false` | Not used yet; the server is never exposed beyond loopback |
-| `progressTracking` | object | No | disabled | Not used yet; the CLI draws no progress bars. `updateInterval` (500ms-10s) and `speedWindowSize` (3-30) are still validated |
+| `progressTracking` | object | No | disabled | Human `download` progress on stderr only, never in JSON or event mode |
+| `slides` | bool | No | `false` | Deprecated. No slide downloads |
+| `numWorkers` | int | No | `5` | Deprecated (1-50). Use `downloadWorkersPerLecture` for segments |
+| `enablePipeline` | bool | No | `true` | Deprecated. Fetch and processing always overlap across segments |
+| `decryptWorkersPerLecture` | int | No | `4` | Deprecated (1-10). Each segment worker handles its own decryption |
+| `listenAddr` | string | No | `"127.0.0.1"` | Deprecated. Non-loopback values still fail validation unless `allowRemoteAccess` is true |
+| `allowRemoteAccess` | bool | No | `false` | Deprecated. Cannot change the loopback-only bind |
+
+Old settings still load and validate. Remove deprecated keys when convenient.
+Saving preserves non-default legacy choices without adding deprecated defaults.
+Set `progressTracking.enabled` to true for chunk counts and muxing notices.
+`updateInterval` (500ms-10s, default 2s) limits intermediate updates. Optional
+`showSpeed` and `showETA` use the last `speedWindowSize` samples (3-30, default
+10). Speed counts newly fetched chunks per second, not resumed files. The
+estimate covers remaining chunks, not FFmpeg time. Both displays default off.
 
 Durations (`httpTimeout`, `retryBudget`, `watch.pollInterval` and
 `progressTracking.updateInterval`) use Go's duration syntax: one or more
@@ -217,12 +225,12 @@ and `1`/`0`.
 | `IMPARTUS_HTTP_TIMEOUT` | `httpTimeout` |
 | `IMPARTUS_RETRY_BUDGET` | `retryBudget` |
 | `IMPARTUS_ENABLE_JITTER` | `enableJitter` |
-| `IMPARTUS_SLIDES` | `slides` (not used yet) |
-| `IMPARTUS_NUM_WORKERS` | `numWorkers` (not used yet) |
-| `IMPARTUS_ENABLE_PIPELINE` | `enablePipeline` (not used yet) |
-| `IMPARTUS_LISTEN_ADDR` | `listenAddr` (not used yet) |
-| `IMPARTUS_ALLOW_REMOTE_ACCESS` | `allowRemoteAccess` (not used yet) |
-| `IMPARTUS_PROGRESS_TRACKING_ENABLED` | `progressTracking.enabled` (not used yet) |
+| `IMPARTUS_SLIDES` | `slides` (deprecated) |
+| `IMPARTUS_NUM_WORKERS` | `numWorkers` (deprecated) |
+| `IMPARTUS_ENABLE_PIPELINE` | `enablePipeline` (deprecated) |
+| `IMPARTUS_LISTEN_ADDR` | `listenAddr` (deprecated) |
+| `IMPARTUS_ALLOW_REMOTE_ACCESS` | `allowRemoteAccess` (deprecated) |
+| `IMPARTUS_PROGRESS_TRACKING_ENABLED` | `progressTracking.enabled` |
 | `IMPARTUS_WATCH_ENABLED` | `watch.enabled` |
 | `IMPARTUS_WATCH_POLL_INTERVAL` | `watch.pollInterval` |
 | `IMPARTUS_WATCH_MAX_LECTURES_PER_CYCLE` | `watch.maxLecturesPerCycle` |
@@ -282,7 +290,7 @@ support it.
 | `-l, --lecture <n>` | One lecture by number (`play`) |
 | `--quality <720\|450\|144>` | Stream quality |
 | `--views <left\|right\|both>` | Camera views |
-| `--audio-only`, `--format <mp3\|m4a\|aac\|opus>` | Audio extraction (`download`) |
+| `--audio-only`, `--format <mp3\|m4a\|aac\|opus>` | Extract audio. Use `--audio-only=false` to override an audio-only config; omit to inherit (`download`) |
 | `-o, --output <dir>` | Output directory (`download`) |
 | `--skip-no-audio`, `--include-noaudio` | Skip or keep lectures without audio |
 | `--reuse-verified` | Reuse a verified local copy instead of downloading (`download`) |
@@ -360,17 +368,26 @@ serving. Routes:
 |-------|-------------|
 | `GET /api/v1/health` | Liveness and version |
 | `GET /api/v1/doctor` | The `impartus doctor` report |
-| `GET /api/v1/library/artifacts` | Completed artifacts in the local library |
+| `GET /api/v1/library/artifacts` | Completed artifact IDs in the local library |
+
+See the [OpenAPI contract](docs/openapi.yaml) for response types and disk
+side effects. For unattended downloads use the [worker and migration runbook](docs/operations.md),
+not a network listener.
 
 ## GUI
 
 ```bash
 make build-gui            # gui/target/release/impartus-gui
+./gui/target/release/impartus-gui --demo
 ```
 
 The GUI is a separate Cargo workspace because Rune pins patched windowing and
-graphics crates. CI checks it (fmt, clippy, tests), but it is not part of the
-release archives yet.
+graphics crates. The release workflow builds a separate Linux x86-64 archive
+(`impartus-gui_<version>_linux_amd64.tar.gz`, Ubuntu 24.04, glibc). Extract it
+and run `./impartus-gui --demo` without credentials. It needs a graphical
+session, a graphics driver, libxkbcommon and GStreamer with base, good, bad
+and libav plugins for video. Install FFmpeg for downloads. See the
+[desktop QA steps](docs/operations.md#desktop-qa) before using a real account.
 
 ## Development
 

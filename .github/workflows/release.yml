@@ -129,8 +129,10 @@ jobs:
             cargo build --release --locked -p impartus-cli --features server --target "$TARGET"
           BINARY_NAME="impartus"
           BINARY="target/${TARGET}/release/${BINARY_NAME}"
+          test "$(wc -c < "$BINARY")" -le 16777216
           if [ "$OS/$ARCH" != "darwin/amd64" ]; then
             "$BINARY" version | grep -F "impartus ${VERSION} "
+            "$BINARY" --version | grep -Fx "Version: ${VERSION}"
           fi
           ARCHIVE_NAME="impartus_${VERSION}_${OS}_${ARCH}.tar.gz"
           DIST_DIR="$(pwd)/dist"
@@ -139,6 +141,45 @@ jobs:
           ls -la "${DIST_DIR}/${ARCHIVE_NAME}"
 
       - name: Upload Release Asset
+        if: needs.release-please.outputs.release_created == 'true'
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+
+  build-gui:
+    name: Native GUI (Linux amd64)
+    runs-on: ubuntu-24.04
+    needs: [release-please]
+    if: ${{ !cancelled() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      contents: write
+    env:
+      RUST_TOOLCHAIN: 1.98.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Install Linux desktop and media runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool libxkbcommon0 mesa-vulkan-drivers gstreamer1.0-tools gstreamer1.0-plugins-{base,good,bad} gstreamer1.0-libav
+      - name: Build, smoke test and archive the GUI
+        env:
+          RELEASE_VERSION: ${{ needs.release-please.outputs.version }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_VERSION:-$(cat version.txt)-dev}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          IMPARTUS_BUILD_VERSION="$version" cargo build --release --locked --manifest-path gui/Cargo.toml
+          bash scripts/gui-smoke.sh gui/target/release/impartus-gui
+          mkdir -p dist
+          tar -czf "dist/impartus-gui_${version}_linux_amd64.tar.gz" README.md LICENSE -C gui/target/release impartus-gui
+      - name: Upload GUI Release Asset
         if: needs.release-please.outputs.release_created == 'true'
         run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
         env:

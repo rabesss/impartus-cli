@@ -55,6 +55,7 @@ pub enum DownloadEvent {
         completed: usize,
         total: usize,
         bytes: usize,
+        resumed: bool,
     },
     MuxingStarted {
         ttid: i64,
@@ -357,6 +358,7 @@ pub async fn download_view_chunks(
                                 completed: done,
                                 total,
                                 bytes: meta.len() as usize,
+                                resumed: true,
                             })
                             .await;
                     }
@@ -378,6 +380,7 @@ pub async fn download_view_chunks(
                             completed: done,
                             total,
                             bytes: byte_len,
+                            resumed: false,
                         })
                         .await;
                 }

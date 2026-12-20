@@ -52,8 +52,9 @@ canceled stream ends with exactly one `job.failed` or `job.canceled`. The writer
 rejects any record after a terminal event and synchronously reports output
 errors to the command.
 
-Successful commands exit 0, failures exit 1, and signal cancellation emits
-`job.canceled` before exiting 130. If stdout rejects the terminal write, the
+Successful commands exit 0. Watch signal cancellation emits `job.canceled`
+before exiting 130. A startup error or interrupted one-shot download can
+exit nonzero with no terminal record. If stdout rejects the terminal write, the
 command exits 1 and does not loop trying to write another terminal record.
 
 Watch can emit:
@@ -64,7 +65,7 @@ Watch can emit:
 - `lecture.failed`
 
 Every lecture event carries its canonical top-level `artifactId`. One-shot
-download emits `lecture.started`, `lecture.progress`, and `lecture.completed`
+download emits `lecture.started` and `lecture.completed`
 while producing each lecture, then puts the complete validated manifest batch
 in the `artifacts` field of `job.completed` only after it has been recorded in
 the local library.
@@ -75,7 +76,8 @@ materialization already passes digest and container checks emits
 `"artifact_reused"`, and no `lecture.progress`. Reused lectures emit that pair
 first, in selection order, before any lecture that still downloads. If media
 was published but its library commit did not complete, events mode fails
-closed with `job.failed`; human and `--json` modes print a warning instead.
+closed with `job.failed`. One-shot event mode also fails if a returned path
+would be changed by redaction. `progressTracking` never adds NDJSON records.
 
 Watcher startup recovery emits `lecture.completed` with `details.recovered`
 set to `true` and the durable `details.libraryJobId` before the first lecture

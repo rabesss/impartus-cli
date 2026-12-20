@@ -3,6 +3,7 @@ name = "impartus-gui"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+publish = false
 description = "Native desktop streaming studio for Impartus built with anomalyco/rune on top of impartus-core."
 
 [dependencies]

@@ -55,7 +55,7 @@ strongly recommended; raise them but do not block on minor cases.
 
 `Config` uses `#[serde(rename_all = "camelCase")]`. A new field must appear in
 the README configuration table, and in `sample.config.json` once code reads it.
-A field no code reads is marked "Not used yet" in the README and stays out of
+A legacy field no code reads is marked "Deprecated" in the README and stays out of
 the sample. A new `IMPARTUS_*` override goes in the README environment table.
 
 When adding or changing a config field, still review the judgment calls that

@@ -39,7 +39,7 @@ class DockerfileTest(unittest.TestCase):
             r"cargo build --release --locked -p impartus-cli --features server",
         )
         self.assertIn('IMPARTUS_BUILD_VERSION="$VERSION"', self.dockerfile)
-        self.assertIn('IMPARTUS_BUILD_DATE="$BUILD_DATE"', self.dockerfile)
+        self.assertIn('IMPARTUS_BUILD_DATE="${BUILD_DATE:-unknown}"', self.dockerfile)
 
     def test_runtime_upgrades_every_base_package(self):
         match = RUNTIME_STAGE.search(self.dockerfile)

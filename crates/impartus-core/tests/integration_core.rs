@@ -150,13 +150,14 @@ async fn download_view_chunks_decrypts_resumes_and_emits_events() {
     assert_eq!(std::fs::read(&paths[0]).unwrap(), b"already-downloaded");
     assert_eq!(std::fs::read(&paths[1]).unwrap(), plain1);
 
-    let mut seen = 0;
+    let mut seen = Vec::new();
     while let Ok(ev) = rx.try_recv() {
-        if matches!(ev, DownloadEvent::ChunkCompleted { .. }) {
-            seen += 1;
+        if let DownloadEvent::ChunkCompleted { resumed, .. } = ev {
+            seen.push(resumed);
         }
     }
-    assert_eq!(seen, 2);
+    seen.sort_unstable();
+    assert_eq!(seen, [false, true]);
 }
 
 fn scope_test_playlist(institute_id: i64) -> ParsedPlaylist {
@@ -263,6 +264,77 @@ fn write_fake_ffmpeg(dir: &std::path::Path) -> std::path::PathBuf {
     permissions.set_mode(0o755);
     std::fs::set_permissions(&path, permissions).unwrap();
     path
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_options_leave_encrypted_chunk_processing_unchanged() {
+    let dir = tempdir().unwrap();
+    let ffmpeg = write_fake_ffmpeg(dir.path());
+    // Inspect the local segment passed to the muxer rather than a synthetic output header.
+    std::fs::write(
+        &ffmpeg,
+        r#"#!/bin/sh
+set -eu
+for arg; do
+    case $arg in *.m3u8) playlist=$arg;; esac
+done
+cmp "${playlist%/*}/left_00000.ts" "${0%/*}/expected"
+printf '\000\000\000\030ftypisom' > "$arg"
+"#,
+    )
+    .unwrap();
+    let plain = b"fixture media";
+    std::fs::write(dir.path().join("expected"), plain).unwrap();
+    let mut encrypted = [0; 32];
+    let segment = cbc::Encryptor::<aes::Aes128>::new_from_slices(&[7; 16], &[0; 16])
+        .unwrap()
+        .encrypt_padded_b2b::<Pkcs7>(plain, &mut encrypted)
+        .unwrap()
+        .to_vec();
+    for (pipeline, workers) in [(false, 1), (true, 10)] {
+        let (base, server) = spawn_mock_server(vec![
+            (
+                200,
+                "application/json".into(),
+                br#"{"success":true,"token":"test-session"}"#.to_vec(),
+            ),
+            (200, "application/octet-stream".into(), vec![7; 18]),
+            (200, "video/mp2t".into(), segment.clone()),
+        ])
+        .await;
+        let cfg = Config {
+            base_url: format!("{base}/api"),
+            username: "fixture".into(),
+            password: SecretString::from("fixture".to_string()),
+            enable_pipeline: pipeline,
+            decrypt_workers_per_lecture: workers,
+            enable_jitter: false,
+            token_cache_path: dir.path().join(format!("cache-{workers}")),
+            ..scope_test_config(dir.path())
+        };
+        cfg.validate().unwrap();
+        let client = ImpartusClient::from_config(&cfg).unwrap();
+        client.login(&cfg).await.unwrap();
+        let playlist = ParsedPlaylist {
+            key_url: Some(format!("{base}/key")),
+            first_view_urls: vec![format!("{base}/segment.ts")],
+            ..scope_test_playlist(7)
+        };
+        download_lecture(
+            &client,
+            &cfg,
+            &scope_test_lecture(7),
+            DownloadLectureOptions {
+                pre_parsed: Some(&playlist),
+                ffmpeg_bin: Some(&ffmpeg),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+    }
 }
 
 #[cfg(unix)]

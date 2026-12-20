@@ -1,4 +1,4 @@
-# The build copies only Cargo.toml, Cargo.lock and crates/. Keep git history,
+# The build copies Cargo.toml, Cargo.lock, version.txt and crates/. Keep git history,
 # build output and local state (configs, token caches, env files, databases,
 # logs, downloads) out of the context, including copies inside crates/.
 .git

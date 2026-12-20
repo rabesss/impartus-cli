@@ -94,6 +94,7 @@ pub(crate) fn flag_takes_value(root: &clap::Command, prefix: &[String], flag: &s
     }
     command.get_arguments().any(|arg| {
         arg.get_action().takes_values()
+            && !arg.is_require_equals_set()
             && match name.strip_prefix('-') {
                 Some(long) => arg.get_long() == Some(long),
                 None => name.len() == 1 && arg.get_short() == name.chars().next(),

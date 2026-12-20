@@ -60,6 +60,10 @@ jobs:
       - name: Check dependency sources and bans
         run: cargo deny --locked check bans sources
 
+      - name: Check GUI dependency sources and bans
+        working-directory: gui
+        run: cargo deny --locked check bans sources
+
   dependency-audit:
     name: Dependency Audit
     runs-on: ubuntu-latest

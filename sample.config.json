@@ -18,6 +18,13 @@
   "httpTimeout": "10m",
   "retryBudget": "3m",
   "enableJitter": true,
+  "progressTracking": {
+    "enabled": false,
+    "showSpeed": false,
+    "showETA": false,
+    "updateInterval": "2s",
+    "speedWindowSize": 10
+  },
   "watch": {
     "enabled": false,
     "pollInterval": "5m",
