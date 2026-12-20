@@ -1,6 +1,7 @@
 //! Version-1 NDJSON event stream and boundary credential scrubbing.
 
 use chrono::{DateTime, Utc};
+use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write;
@@ -229,6 +230,7 @@ fn assigns_credential(label: &str, after: &str) -> bool {
     }
     let value: String = after
         .trim_start()
+        .trim_start_matches(['"', '\''])
         .chars()
         .take_while(|c| is_token_char(*c))
         .collect();
@@ -241,11 +243,33 @@ fn assigns_credential(label: &str, after: &str) -> bool {
         })
 }
 
+const PERCENT_DECODE_PASSES: usize = 2;
+
 /// Scrubs free-form diagnostics before NDJSON emission or durable storage.
+/// The text is dropped whole when it, or a percent-decoded view of it, assigns
+/// a credential.
 pub fn scrub_text(input: &str) -> String {
     if input.len() > MAX_SCRUB_INPUT_BYTES {
         return "REDACTED".into();
     }
+    let Some(out) = scrub_view(input) else {
+        return "REDACTED".into();
+    };
+    let mut view = input.to_string();
+    for _ in 0..PERCENT_DECODE_PASSES {
+        let decoded = percent_decode_str(&view).decode_utf8_lossy().into_owned();
+        if decoded == view {
+            break;
+        }
+        if scrub_view(&decoded).is_none() {
+            return "REDACTED".into();
+        }
+        view = decoded;
+    }
+    out
+}
+
+fn scrub_view(input: &str) -> Option<String> {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.char_indices().peekable();
     while let Some((idx, ch)) = chars.peek().copied() {
@@ -276,7 +300,7 @@ pub fn scrub_text(input: &str) -> String {
                 .unwrap_or(rest.len());
             let word = &rest[..end];
             if credential_label(word) && assigns_credential(word, &rest[end..]) {
-                return "REDACTED".into();
+                return None;
             }
             out.push_str(word);
             while chars.peek().is_some_and(|(i, _)| *i < idx + end) {
@@ -287,7 +311,7 @@ pub fn scrub_text(input: &str) -> String {
         out.push(ch);
         chars.next();
     }
-    out
+    Some(out)
 }
 
 /// Recursively scrubs sensitive JSON object members and embedded URL/bearer secrets.
@@ -514,6 +538,41 @@ mod tests {
             "failed with Bearer abc.def",
         ] {
             assert_eq!(scrub_text(message), "REDACTED", "{message}");
+        }
+    }
+
+    #[test]
+    fn quoted_scheme_values_are_dropped() {
+        for message in [
+            r#"Bearer "fake-one""#,
+            "x Bearer 'fake one'",
+            "request failed: Bearer\n'fake'",
+            r#"Authorization Basic "Zm9vOmJhcg==""#,
+        ] {
+            assert_eq!(scrub_text(message), "REDACTED", "{message}");
+        }
+        assert_eq!(
+            scrub_text(r#"the "Bearer" scheme"#),
+            r#"the "Bearer" scheme"#
+        );
+    }
+
+    #[test]
+    fn percent_encoded_assignments_are_dropped() {
+        for message in [
+            "password%3Dfake-abc",
+            "token%3afake",
+            "user%3Dx%26password%3Dfake",
+            "password%253Dfake",
+            "%7B%22password%22%3A%22fake%22%7D",
+        ] {
+            assert_eq!(scrub_text(message), "REDACTED", "{message}");
+        }
+        for message in [
+            "100% of password checks failed",
+            "password%20reset%20failed",
+        ] {
+            assert_eq!(scrub_text(message), message);
         }
     }
 

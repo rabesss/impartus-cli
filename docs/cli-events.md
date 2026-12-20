@@ -20,17 +20,29 @@ Every record contains:
 Optional `status`, `target`, `lecture`, `artifactId`, `artifact`, `artifacts`,
 `outputs`, `details`, and `error` fields carry event-specific data. URLs, credentials, playlist keys, and
 provider routing are never part of this contract. Before writing a record, the
-writer scrubs credential-bearing text from every serialized string, including
-nested artifact fields and `details` values and object keys. Under an object key
-that names a credential (such as `password`, `token`, `authorization`, `cookie`
-or `client_secret`), every string in the value is replaced with `REDACTED`,
-including strings inside an array or object such as an HTTP header map. Numbers
-and booleans are kept. The scrub is conservative: free text that looks like a
-credential assignment can be partly redacted, a string longer than 64 KiB is
-replaced with `REDACTED`, and two keys can scrub to the same text. This does not
-modify caller-owned data or change non-string JSON values. `details` is
-serialized with `serde_json`; a value that fails to serialize is not written as
-a partial record.
+writer scrubs every serialized string, including nested artifact fields and
+`details` values and object keys:
+
+- The value under an object key that names a credential (such as `password`,
+  `token`, `authorization`, `cookie`, `client_secret`, `pwd`, `jwt` or
+  `sessionid`) becomes the string `REDACTED`, whatever its type. Numbers,
+  booleans, arrays and objects under such a key are replaced too.
+- A string that assigns a credential (`token=...`, `password: ...`,
+  `"accessToken":"..."`, `X-Api-Key: ...`, `Bearer ...` or `Basic ...`, with or
+  without quotes around the value, or percent-encoded such as
+  `password%3D...`) is replaced whole with `REDACTED`. Prose that only mentions
+  these words, such as "username and password are required", is kept.
+- An object key that itself contains a credential is scrubbed like any other
+  string and its value becomes `REDACTED`. Two such keys can collapse into one.
+- In a URL, user info and the values of credential query parameters become
+  `REDACTED` and the rest of the URL is kept. A URL that cannot be parsed
+  becomes `[REDACTED_URL]`.
+- A string longer than 64 KiB becomes `REDACTED`.
+
+The integer `sessionId` lecture identifier is kept. Scrubbing works on the
+serialized copy and does not modify caller-owned data. `details` is serialized
+with `serde_json`; a value that fails to serialize is not written as a partial
+record.
 
 ## Event order
 
