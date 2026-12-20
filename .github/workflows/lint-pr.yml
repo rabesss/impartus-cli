@@ -33,14 +33,17 @@ jobs:
             revert
           scopes: |
             cli
-            api
+            core
+            gui
             downloader
+            stream
+            library
             config
             server
+            release
             ci
             deps
             security
-            lint
             test
             docs
           requireScope: false

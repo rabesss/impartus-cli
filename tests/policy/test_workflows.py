@@ -82,6 +82,7 @@ class CheckoutCredentialsTest(unittest.TestCase):
         jobs = list(workflow("ci.yml")["jobs"].items()) + list(workflow("security.yml")["jobs"].items())
         jobs.append(("build-release", workflow("release.yml")["jobs"]["build-release"]))
         jobs += list(workflow("packages.yml")["jobs"].items())
+        jobs += list(workflow("labels.yml")["jobs"].items())
         for job_id, job in jobs:
             for step in checkout_steps(job):
                 with self.subTest(job=job_id):
@@ -98,3 +99,34 @@ class CheckoutCredentialsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkflowInventoryTest(unittest.TestCase):
+    # Adding or restoring a workflow is a deliberate change: update this set
+    # in the same PR so stale automation cannot drift back in.
+    EXPECTED = {
+        "ci.yml",
+        "droid-review.yml",
+        "droid.yml",
+        "labels.yml",
+        "lint-pr.yml",
+        "packages.yml",
+        "pullfrog.yml",
+        "release.yml",
+        "security.yml",
+        "sync-dependabot-factory-key.yml",
+    }
+
+    def test_only_known_workflows_exist(self):
+        self.assertEqual({path.name for path in workflow_paths()}, self.EXPECTED)
+
+    def test_release_builds_run_on_prs_that_can_change_them(self):
+        paths = workflow("release.yml")["on"]["pull_request"]["paths"]
+        for required in ("Cargo.lock", "crates/**", ".github/workflows/release.yml"):
+            self.assertIn(required, paths)
+
+    def test_pr_title_scopes_name_the_rust_workspace(self):
+        scopes = workflow("lint-pr.yml")["jobs"]["semantic-pr"]["steps"][0]["with"]["scopes"].split()
+        for scope in ("cli", "core", "gui"):
+            self.assertIn(scope, scopes)
+        self.assertNotIn("api", scopes)

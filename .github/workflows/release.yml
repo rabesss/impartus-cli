@@ -5,6 +5,14 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "version.txt"
+      - "release-please-config.json"
+      - ".release-please-manifest.json"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 jobs:
