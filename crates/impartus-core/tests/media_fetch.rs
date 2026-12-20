@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use impartus_core::client::ImpartusClient;
 use impartus_core::config::Config;
+use impartus_core::error::Error;
 use impartus_core::models::Lecture;
 use impartus_core::secrets::SecretString;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -263,4 +264,33 @@ async fn zero_retry_budget_and_auth_failures_are_not_retried() {
     let url = url::Url::parse(&format!("{}/seg.ts", api.base)).unwrap();
     assert!(client.get_media_bytes(&url).await.is_err());
     assert_eq!(api.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn strict_mode_reports_unlisted_http_origins_as_policy_refusals() {
+    let api = mock("127.0.0.1", vec![login_reply()]).await;
+    let strict = signed_in(&api, true).await;
+    let unlisted = url::Url::parse("http://unlisted-cdn.example.com/seg.ts").unwrap();
+    let err = strict.get_media_bytes(&unlisted).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::StrictMediaOriginRefused { origin } if origin == "http://unlisted-cdn.example.com"),
+        "{err}"
+    );
+
+    let listed_with_userinfo = url::Url::parse(&format!(
+        "http://user:pw@{}/seg.ts",
+        api.base.trim_start_matches("http://")
+    ))
+    .unwrap();
+    let err = strict
+        .get_media_bytes(&listed_with_userinfo)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("userinfo"), "{err}");
+    assert_eq!(api.requests.lock().unwrap().len(), 1);
+
+    let api = mock("127.0.0.1", vec![login_reply()]).await;
+    let lax = signed_in(&api, false).await;
+    let err = lax.get_media_bytes(&unlisted).await.unwrap_err();
+    assert!(err.to_string().contains("must use https"), "{err}");
 }

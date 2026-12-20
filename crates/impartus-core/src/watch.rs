@@ -756,7 +756,13 @@ async fn process_watch_lecture<W: Write + Send>(
                 return Ok(LectureOutcome::Completed(done.manifest));
             }
             Some(Err(e)) => {
+                // A strict-origin refusal is a policy decision, so a retry
+                // would fail the same way.
+                let permanent = matches!(e, Error::StrictMediaOriginRefused { .. });
                 last_err = Some(e);
+                if permanent {
+                    break;
+                }
                 if attempt < max_attempts {
                     let backoff = Duration::from_millis((attempt as u64) * 200);
                     match cancelable(cancel_rx, tokio::time::sleep(backoff)).await {
@@ -1247,6 +1253,72 @@ mod tests {
             1,
             "never-failed lecture got the budget after one failure"
         );
+        server.abort();
+    }
+
+    const STRICT_MEDIA: &str = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"/media/key\",IV=0x00000000000000000000000000000000\n#EXTINF:1.0,\nhttps://unlisted-cdn.invalid/seg1.ts\n#EXT-X-ENDLIST\n";
+
+    #[tokio::test]
+    async fn watch_does_not_retry_strict_media_origin_refusals() {
+        let key_fetches = Arc::new(AtomicUsize::new(0));
+        let key_handler = key_fetches.clone();
+        let (addr, server) = spawn_mock(move |req| {
+            let key_fetches = key_handler.clone();
+            async move {
+                match req.uri().path() {
+                    "/api/user/profile" => respond(200, "{}"),
+                    "/api/subjects/10/lectures/20" => respond(200, CANCEL_LECTURES),
+                    "/api/fetchvideo" => respond(200, CANCEL_MASTER),
+                    "/media/144/index.m3u8" => respond(200, STRICT_MEDIA),
+                    "/media/key" => {
+                        key_fetches.fetch_add(1, Ordering::SeqCst);
+                        respond(200, "xx0123456789abcdef")
+                    }
+                    _ => respond(404, "404"),
+                }
+            }
+        })
+        .await;
+        let dir = tempdir().unwrap();
+        let cfg = Config {
+            strict_media_origins: true,
+            ..watch_config(format!("http://{addr}/api"), dir.path())
+        };
+        let client = ImpartusClient::from_config(&cfg).unwrap();
+        assert!(client.try_cached_login(&cfg).await.unwrap());
+        let library_path = dir.path().join("library.db");
+        let mut writer = EventWriter::new(Vec::new());
+        let cycle = run_watch(
+            &cfg,
+            &client,
+            WatchOptions {
+                targets: vec![target()],
+                once: true,
+                max_retries: 3,
+                library_path: library_path.clone(),
+                ..Default::default()
+            },
+            Some(&mut writer),
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(cycle.failed, 1);
+        assert_eq!(cycle.downloaded, 0);
+        assert_eq!(
+            key_fetches.load(Ordering::SeqCst),
+            1,
+            "a strict-origin refusal must end the lecture after one attempt"
+        );
+        let emitted = String::from_utf8(writer.into_inner().unwrap()).unwrap();
+        assert!(emitted.contains("\"lecture.failed\""));
+        assert!(emitted.contains("strictMediaOrigins"), "{emitted}");
+
+        let lib = Library::open(&library_path).unwrap();
+        let jobs = lib.list_jobs().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].status, JobStatus::Failed);
         server.abort();
     }
 }
