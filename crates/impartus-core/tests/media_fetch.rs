@@ -136,6 +136,34 @@ async fn redirects_between_two_unlisted_origins_are_refused() {
 }
 
 #[tokio::test]
+async fn redirect_from_unlisted_origin_back_to_the_api_gets_no_session() {
+    let api = mock(
+        "127.0.0.1",
+        vec![login_reply(), (200, vec![], b"ok".to_vec())],
+    )
+    .await;
+    let cdn = mock(
+        "localhost",
+        vec![(
+            302,
+            vec![(
+                "Location",
+                format!("{}/api/seg.ts?token=tok_test_123&sig=1", api.base),
+            )],
+            vec![],
+        )],
+    )
+    .await;
+    let client = signed_in(&api, false).await;
+    let url = url::Url::parse(&format!("{}/seg.ts", cdn.base)).unwrap();
+    assert_eq!(client.get_media_bytes(&url).await.unwrap(), b"ok");
+    let seen = api.requests.lock().unwrap();
+    let media = seen.last().unwrap().to_ascii_lowercase();
+    assert!(!media.contains("authorization:"), "{media}");
+    assert!(!media.contains("tok_test_123"), "{media}");
+}
+
+#[tokio::test]
 async fn token_outside_the_query_is_never_sent_to_an_unlisted_origin() {
     let api = mock("127.0.0.1", vec![login_reply()]).await;
     let cdn = mock("localhost", vec![(200, vec![], b"x".to_vec())]).await;

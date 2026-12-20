@@ -315,11 +315,15 @@ impl ImpartusClient {
         };
         let initial_origin = origin_key(initial_url);
         let mut current_url = initial_url.clone();
+        // Once an unlisted origin has answered, it chose every later hop, so
+        // a redirect back to a listed origin must not gain the session.
+        let mut touched_unlisted = false;
 
         for hop in 0..=MAX_REDIRECTS {
             validate_media_url(&current_url)?;
             let origin = origin_key(&current_url);
-            let is_allowed = self.allowed_origins.contains(&origin);
+            let is_allowed = !touched_unlisted && self.allowed_origins.contains(&origin);
+            touched_unlisted |= !self.allowed_origins.contains(&origin);
 
             if !is_allowed && self.strict_media_origins {
                 return Err(Error::StrictMediaOriginRefused {

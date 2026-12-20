@@ -248,17 +248,24 @@ pub fn withhold_bearer_from_url(url: &Url, token: &SecretString) -> Option<Url> 
             out.set_query(if kept.is_empty() { None } else { Some(&kept) });
         }
     }
-    if contains_token_representation(out.as_str(), token) {
+    // Hosts are lowercased when parsed, so compare case-insensitively too.
+    if contains_token_representation(out.as_str(), token)
+        || contains_token_representation(&out.as_str().to_ascii_lowercase(), &lowercase(token))
+    {
         return None;
     }
     Some(out)
+}
+
+fn lowercase(token: &SecretString) -> SecretString {
+    SecretString::from(token.expose_secret().to_ascii_lowercase())
 }
 
 /// An origin for an error message, or `None` when echoing it would leak the
 /// bearer (for example a token placed in a hostname label).
 pub fn displayable_origin(origin: &str, token: &SecretString) -> Option<String> {
     (!contains_token_representation(origin, token)
-        && !contains_token_representation(&origin.to_ascii_lowercase(), token))
+        && !contains_token_representation(&origin.to_ascii_lowercase(), &lowercase(token)))
     .then(|| origin.to_string())
 }
 
@@ -349,6 +356,15 @@ mod tests {
             let out = withhold_bearer_from_url(&url, &tok).unwrap();
             assert_eq!(out.query(), Some("v=1"), "{query}");
         }
+    }
+
+    #[test]
+    fn mixed_case_tokens_in_hosts_are_caught() {
+        let token = SecretString::from("Tok_AbC123".to_string());
+        let url = Url::parse("https://Tok_AbC123.cdn.example/seg.ts").unwrap();
+        assert_eq!(url.host_str(), Some("tok_abc123.cdn.example"));
+        assert!(withhold_bearer_from_url(&url, &token).is_none());
+        assert!(displayable_origin("https://tok_abc123.cdn.example", &token).is_none());
     }
 
     #[test]
