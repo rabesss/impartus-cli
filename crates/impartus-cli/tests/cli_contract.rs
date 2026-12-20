@@ -68,6 +68,11 @@ async fn static_help_json_and_version_contract() {
     let v: Value = serde_json::from_str(&ver.stdout).unwrap();
     assert_eq!(v["data"]["name"], "impartus");
     assert_eq!(v["meta"]["command"], "version");
+    for flag in ["--version", "-v"] {
+        let alias = impartus_cli::run(&s(&[flag, "--json"])).await;
+        assert_eq!(alias.exit_code, 0, "{flag}: {}", alias.stderr);
+        assert_eq!(alias.stdout, ver.stdout, "{flag}");
+    }
 
     let dl_help = impartus_cli::run(&s(&["download", "--help", "--json"])).await;
     assert_eq!(dl_help.exit_code, 0);

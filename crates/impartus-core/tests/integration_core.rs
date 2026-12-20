@@ -299,6 +299,7 @@ async fn download_lecture_resumes_failed_workspace_and_cleans_on_success() {
     .await;
 
     let mut cfg = Config {
+        retry_budget: "0s".into(),
         username: "u@example.com".into(),
         password: SecretString::from("p".to_string()),
         base_url: format!("{base}/api"),

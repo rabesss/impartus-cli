@@ -465,7 +465,10 @@ async fn run_with_event_stream<W: Write + Send>(
     raw_args: &[String],
     mut event_stream: Option<W>,
 ) -> CliOutcome {
-    let (args, json_mode) = strip_global_json_flag(raw_args);
+    let (mut args, json_mode) = strip_global_json_flag(raw_args);
+    if matches!(args.as_slice(), [flag] if flag == "--version" || flag == "-v") {
+        args = vec!["version".to_string()];
+    }
 
     // No-arg behavior: `--json` emits root capability envelope; bare invocation prints help to stderr and exits 2.
     if args.is_empty() {
