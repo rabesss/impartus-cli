@@ -54,10 +54,12 @@ LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.created="${BUILD_DATE}"
 LABEL org.opencontainers.image.revision="${COMMIT}"
 
+# Upgrade every base package, not a hand-picked list: the publish scan fails
+# on any fixable advisory, including ones in packages nobody listed.
 RUN apt-get update && \
-    apt-get install --no-install-recommends -y \
-      ca-certificates ffmpeg liblzma5 libpam-modules libpam-modules-bin \
-      libpam-runtime libpam0g libpcre2-8-0 libzstd1 perl-base tzdata zlib1g && \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends && \
+    DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
+      ca-certificates ffmpeg tzdata && \
     rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --shell /usr/sbin/nologin impartus && \

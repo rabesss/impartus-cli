@@ -41,6 +41,10 @@ class DockerfileTest(unittest.TestCase):
         self.assertIn('IMPARTUS_BUILD_VERSION="$VERSION"', self.dockerfile)
         self.assertIn('IMPARTUS_BUILD_DATE="$BUILD_DATE"', self.dockerfile)
 
+    def test_runtime_upgrades_every_base_package(self):
+        runtime = self.dockerfile[RUNTIME_STAGE.search(self.dockerfile).end():]
+        self.assertRegex(runtime, r"apt-get update && \\\s+DEBIAN_FRONTEND=noninteractive apt-get upgrade -y")
+
     def test_runtime_is_non_root(self):
         self.assertRegex(self.dockerfile, r"(?m)^USER impartus$")
         self.assertRegex(self.dockerfile, r'(?m)^ENTRYPOINT \["impartus"\]$')
