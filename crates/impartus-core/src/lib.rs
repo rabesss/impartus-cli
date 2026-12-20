@@ -10,6 +10,7 @@ pub mod downloader;
 pub mod error;
 pub mod library;
 pub mod models;
+mod private_files;
 pub mod secrets;
 pub mod selection;
 

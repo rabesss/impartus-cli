@@ -16,6 +16,7 @@ use crate::artifact::Manifest;
 use crate::client::ImpartusClient;
 use crate::crypto::decrypt_aes_in_place;
 use crate::error::{Error, Result};
+use crate::private_files::{PartialOutput, ensure_private_workspace, write_private};
 
 /// Structured lifecycle events consumable by both a Rune GUI and CLI `--events` NDJSON.
 #[derive(Debug, Clone, Serialize)]
@@ -68,7 +69,7 @@ pub async fn download_view_chunks(
         workers,
         ttid,
     } = request;
-    fs::create_dir_all(workspace_dir).await?;
+    ensure_private_workspace(workspace_dir).await?;
     let concurrency = workers.clamp(1, 12);
     let total = chunk_urls.len();
     let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -106,9 +107,7 @@ pub async fn download_view_chunks(
                     decrypt_aes_in_place(&mut data, k.as_slice())?;
                 }
                 let byte_len = data.len();
-                let part = ws.join(format!("{prefix}_{idx:05}.{}.part", uuid::Uuid::new_v4()));
-                fs::write(&part, &data).await?;
-                fs::rename(&part, &target).await?;
+                write_private(&target, data).await?;
 
                 let done = completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if let Some(tx) = events {
@@ -157,7 +156,7 @@ pub async fn write_local_m3u8(
         content.push('\n');
     }
     content.push_str("#EXT-X-ENDLIST\n");
-    fs::write(manifest_path, content).await?;
+    write_private(manifest_path, content).await?;
     Ok(())
 }
 
@@ -184,7 +183,8 @@ pub async fn ffmpeg_publish_atomic(
             .to_string_lossy(),
         uuid::Uuid::new_v4()
     );
-    let part_path = parent.join(part_name);
+    let pending = PartialOutput::new(parent.join(part_name));
+    let part_path = pending.path();
 
     let bin = ffmpeg_bin.unwrap_or_else(|| Path::new("ffmpeg"));
     let output = Command::new(bin)
@@ -195,22 +195,21 @@ pub async fn ffmpeg_publish_atomic(
         .arg("-i")
         .arg(input_m3u8)
         .args(extra_args)
-        .arg(&part_path)
+        .arg(part_path)
         .kill_on_drop(true)
         .output()
         .await?;
 
     if !output.status.success() {
-        let _ = fs::remove_file(&part_path).await;
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(Error::Ffmpeg(stderr.trim().to_string()));
     }
 
-    let file = fs::OpenOptions::new().read(true).open(&part_path).await?;
+    let file = fs::OpenOptions::new().read(true).open(part_path).await?;
     file.sync_all().await?;
     drop(file);
 
-    fs::rename(&part_path, final_output).await?;
+    pending.publish(final_output).await?;
     Ok(())
 }
 

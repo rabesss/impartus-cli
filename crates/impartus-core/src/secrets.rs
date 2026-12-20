@@ -96,10 +96,10 @@ pub fn strip_bearer_from_url(url: &Url, token: &SecretString) -> Url {
 
 pub fn normalize_bearer_token(raw: &str) -> &str {
     let trimmed = raw.trim();
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-        trimmed[7..].trim()
-    } else {
-        trimmed
+    const PREFIX: &str = "bearer ";
+    match trimmed.split_at_checked(PREFIX.len()) {
+        Some((prefix, token)) if prefix.eq_ignore_ascii_case(PREFIX) => token.trim(),
+        _ => trimmed,
     }
 }
 
@@ -128,6 +128,14 @@ pub fn redact_credentials(text: &str, credentials: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizes_account_prefix_at_utf8_boundaries() {
+        assert_eq!(normalize_bearer_token("  abcdefé  "), "abcdefé");
+        assert_eq!(normalize_bearer_token("  文字例  "), "文字例");
+        assert_eq!(normalize_bearer_token("  BeArEr  例  "), "例");
+        assert_eq!(normalize_bearer_token("bearerX"), "bearerX");
+    }
 
     #[test]
     fn redacts_query_token_and_userinfo() {

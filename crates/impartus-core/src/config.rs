@@ -19,6 +19,7 @@ pub const DEFAULT_TOKEN_CACHE_PATH: &str = ".token";
 pub struct ProgressConfig {
     pub enabled: bool,
     pub show_speed: bool,
+    #[serde(rename = "showETA", alias = "showEta")]
     pub show_eta: bool,
     pub update_interval: String,
     pub speed_window_size: usize,
@@ -570,11 +571,16 @@ fn parse_go_bool(name: &str, raw: &str) -> Result<bool> {
     }
 }
 
-/// Parses Go-style duration strings (e.g. `"0s"`, `"500ms"`, `"10m"`, `"1h30m"`, `"24h"`).
+/// Parses nonnegative Go durations (e.g. `".5s"`, `"+1h30.25m"`).
 pub fn parse_go_duration(raw: &str) -> Result<Duration> {
     let invalid = || Error::InvalidConfig(format!("invalid duration: {raw:?}"));
     let overflow = || Error::InvalidConfig(format!("duration overflow: {raw:?}"));
     let bytes = raw.trim().as_bytes();
+    let negative = bytes.first() == Some(&b'-');
+    let bytes = match bytes {
+        [b'+' | b'-', rest @ ..] => rest,
+        _ => bytes,
+    };
     if bytes == b"0" {
         return Ok(Duration::ZERO);
     }
@@ -593,22 +599,55 @@ pub fn parse_go_duration(raw: &str) -> Result<Duration> {
                 .ok_or_else(overflow)?;
             i += 1;
         }
-        if i == num_start {
+        let has_integer = i != num_start;
+        let mut fraction = &[][..];
+        if bytes.get(i) == Some(&b'.') {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            fraction = &bytes[start..i];
+        }
+        if !has_integer && fraction.is_empty() {
             return Err(invalid());
         }
         let unit_start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_digit() {
+        while i < bytes.len() && !bytes[i].is_ascii_digit() && bytes[i] != b'.' {
             i += 1;
         }
         let unit_nanos = go_duration_unit_nanos(&bytes[unit_start..i])
             .ok_or_else(|| Error::InvalidConfig(format!("invalid duration unit in {raw:?}")))?;
         total_nanos = value
             .checked_mul(unit_nanos)
+            .and_then(|nanos| nanos.checked_add(fractional_nanos(fraction, unit_nanos)))
             .and_then(|nanos| total_nanos.checked_add(nanos))
             .filter(|&nanos| nanos <= GO_MAX_DURATION_NANOS)
             .ok_or_else(overflow)?;
     }
+    if negative && total_nanos != 0 {
+        return Err(invalid());
+    }
     Ok(Duration::from_nanos(total_nanos))
+}
+
+// Match time.ParseDuration: retain the significant prefix up to 2^63
+// and truncate each fractional component to nanoseconds before summing.
+fn fractional_nanos(digits: &[u8], unit: u64) -> u64 {
+    let mut value = 0_u64;
+    let mut scale = 1.0;
+    for &digit in digits {
+        if value > GO_MAX_DURATION_NANOS / 10 {
+            break;
+        }
+        let next = value * 10 + u64::from(digit - b'0');
+        if next > 1 << 63 {
+            break;
+        }
+        value = next;
+        scale *= 10.0;
+    }
+    (value as f64 * (unit as f64 / scale)) as u64
 }
 
 /// Go's `time.Duration` is an `int64` nanosecond count.
@@ -789,8 +828,57 @@ mod tests {
     }
 
     #[test]
+    fn progress_config_round_trips_go_eta_and_fractional_intervals() {
+        for key in ["showETA", "showEta"] {
+            let mut cfg: Config = serde_json::from_value(serde_json::json!({
+                "username": "example",
+                "password": "test-only",
+                "baseUrl": "http://localhost",
+                "progressTracking": {"enabled": true, key: true, "updateInterval": ".5s"}
+            }))
+            .unwrap();
+            cfg.apply_defaults();
+            cfg.validate().unwrap();
+            let progress = &cfg.progress_tracking;
+            assert!(progress.show_eta);
+            let encoded = serde_json::to_value(cfg.redacted()).unwrap();
+            let saved = &encoded["progressTracking"];
+            assert_eq!(saved["showETA"], true);
+            assert!(saved.get("showEta").is_none());
+            assert_eq!(
+                &serde_json::from_value::<ProgressConfig>(saved.clone()).unwrap(),
+                progress
+            );
+        }
+    }
+
+    #[test]
+    fn fractional_durations_match_go_component_rounding_and_limits() {
+        for (raw, nanos) in [
+            ("+0", 0),
+            ("-0.0s", 0),
+            ("1.s", 1_000_000_000),
+            ("+1.5s", 1_500_000_000),
+            ("1m.5s", 60_500_000_000),
+            (".5h1.25m.001μs", 1_875_000_000_001),
+            (".9ns.9ns", 0),
+            ("0.123456789123456789123456789s", 123_456_789),
+            ("9223372036.854775807s", i64::MAX as u64),
+        ] {
+            assert_eq!(
+                parse_go_duration(raw).unwrap(),
+                Duration::from_nanos(nanos),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_malformed_go_durations() {
-        for raw in ["", "s", "5", "00", "5x", "5S", "1.5s", "+5s", "5s-", "h1"] {
+        for raw in [
+            "", "s", "5", "00", "5x", "5S", "1..5s", "+", "5s-", "h1", ".s", ".5", "-.5s",
+            "1s+.5ms",
+        ] {
             assert!(
                 parse_go_duration(raw).is_err(),
                 "{raw:?} should be rejected"
@@ -802,6 +890,7 @@ mod tests {
     fn rejects_go_duration_overflow() {
         for raw in [
             "9223372036854775808ns",
+            "9223372036.854775808s",
             "2562048h",
             "9223372036854775807ns1ns",
             "5124096h",

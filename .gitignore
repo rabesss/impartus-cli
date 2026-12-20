@@ -56,6 +56,16 @@
 # ...even if they are in subdirectories
 !*/
 
+# Rust sources only. Never re-include everything under a crate: commands
+# run there can also produce account settings, token caches and local state.
+!/Cargo.toml
+!/Cargo.lock
+!/crates/**/Cargo.toml
+!/crates/**/*.rs
+!/crates/**/migrations/*.sql
+/target/
+/crates/**/target/
+
 # OpenTUI dependencies and compiled sidecars stay local.
 ui/node_modules/
 ui/dist/
@@ -108,10 +118,3 @@ query.json
 .dolt/
 *.db
 .beads-credential-key
-
-# Rust
-!/Cargo.toml
-!/Cargo.lock
-!crates/
-!crates/**
-/target

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
+use std::io::{self, Read};
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -163,9 +164,12 @@ impl Manifest {
         })
     }
 
-    /// Validates manifest invariants (non-empty files, absolute non-`.part` paths,
-    /// no duplicate paths, view included in selection, valid container, matching artifact ID).
+    /// Validates manifest metadata without accessing the filesystem.
     pub fn validate(&self) -> Result<()> {
+        self.validated_identity().map(|_| ())
+    }
+
+    fn validated_identity(&self) -> Result<Identity> {
         if self.schema_version != SCHEMA_VERSION_V1 {
             return Err(Error::InvalidSelection(format!(
                 "unsupported manifest schemaVersion {}",
@@ -177,7 +181,8 @@ impl Manifest {
                 "producer name and version are required".into(),
             ));
         }
-        let expected_id = self.identity()?.artifact_id()?;
+        let identity = self.identity()?;
+        let expected_id = identity.artifact_id()?;
         if self.artifact_id != expected_id {
             return Err(Error::InvalidSelection(format!(
                 "artifactId mismatch: got {}, expected {expected_id}",
@@ -189,7 +194,6 @@ impl Manifest {
                 "manifest must include at least one file".into(),
             ));
         }
-        let sel_view: View = self.selection.views.parse()?;
         let mut seen_paths = HashSet::new();
         for f in &self.files {
             let p = Path::new(&f.path);
@@ -199,7 +203,7 @@ impl Manifest {
                     f.path
                 )));
             }
-            if f.path.ends_with(".part") {
+            if f.path.to_ascii_lowercase().ends_with(".part") {
                 return Err(Error::InvalidSelection(format!(
                     "manifest file path must not be a .part file: {}",
                     f.path
@@ -212,7 +216,7 @@ impl Manifest {
                 )));
             }
             let file_view: View = f.view.parse()?;
-            if !sel_view.includes(file_view) {
+            if !identity.views.includes(file_view) {
                 return Err(Error::InvalidSelection(format!(
                     "file view {} is not included in selection {}",
                     f.view, self.selection.views
@@ -225,39 +229,158 @@ impl Manifest {
                 )));
             }
         }
-        Ok(())
+        Ok(identity)
+    }
+
+    /// Prepare one canonical snapshot for both the JSON and the SQL rows.
+    /// Do all hashing before taking the database write lock.
+    pub(crate) fn verified_for_storage(&self) -> Result<(Self, Vec<CheckedFile>)> {
+        let id = self.validated_identity()?;
+        let mut manifest = self.clone();
+        manifest.selection = ManifestSelection {
+            views: id.views.to_string(),
+            quality: id.quality.to_string(),
+            audio_only: id.audio_only,
+            audio_format: id.audio_format.map(|f| f.to_string()).unwrap_or_default(),
+        };
+        let mut checked = Vec::with_capacity(manifest.files.len());
+        for spec in &mut manifest.files {
+            spec.view = spec.view.parse::<View>()?.to_string();
+            let path = Path::new(&spec.path);
+            let mut file = CheckedFile::open(path)?;
+            if file.initial.len() != spec.bytes as u64 {
+                return Err(Error::InvalidSelection(format!(
+                    "file size mismatch: {}",
+                    spec.path
+                )));
+            }
+            let (_, digest) = file.hash(path)?;
+            if !spec.sha256.is_empty() && !spec.sha256.trim().eq_ignore_ascii_case(&digest) {
+                return Err(Error::InvalidSelection(format!(
+                    "sha256 mismatch: {}",
+                    spec.path
+                )));
+            }
+            spec.sha256 = digest;
+            checked.push(file);
+        }
+        Ok((manifest, checked))
     }
 }
 
-/// Computes lowercase hex SHA-256 of a regular non-symlink file.
+pub(crate) struct CheckedFile {
+    handle: fs::File,
+    initial: fs::Metadata,
+}
+
+impl CheckedFile {
+    fn open(path: &Path) -> Result<Self> {
+        let initial = fs::symlink_metadata(path)?;
+        if !initial.is_file() || initial.len() == 0 || initial.len() > i64::MAX as u64 {
+            return Err(Error::InvalidSelection(format!(
+                "expected a non-empty regular file at {}",
+                path.display()
+            )));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = Self {
+            handle: options.open(path)?,
+            initial,
+        };
+        file.check_stable(path)?;
+        Ok(file)
+    }
+
+    pub(crate) fn check_stable(&self, path: &Path) -> Result<()> {
+        for current in [self.handle.metadata()?, fs::symlink_metadata(path)?] {
+            #[cfg(unix)]
+            let same_file = {
+                use std::os::unix::fs::MetadataExt;
+                (self.initial.dev(), self.initial.ino()) == (current.dev(), current.ino())
+            };
+            #[cfg(not(unix))]
+            let same_file = self.initial.created().ok() == current.created().ok();
+            if !current.is_file()
+                || !same_file
+                || self.initial.len() != current.len()
+                || self.initial.modified()? != current.modified()?
+            {
+                return Err(Error::InvalidSelection(format!(
+                    "file changed during verification: {}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn hash(&mut self, path: &Path) -> Result<(i64, String)> {
+        // Bound work even if another writer keeps appending.
+        let mut reader = (&mut self.handle).take(self.initial.len());
+        let mut digest = Sha256::new();
+        let len = io::copy(&mut reader, &mut digest)?;
+        self.check_stable(path)?;
+        if len != self.initial.len() {
+            return Err(Error::InvalidSelection(format!(
+                "short read: {}",
+                path.display()
+            )));
+        }
+        Ok((len as i64, format!("{:x}", digest.finalize())))
+    }
+}
+
+/// Computes lowercase hex SHA-256 of a regular non-symlink file in bounded memory.
 pub fn hash_regular_file(path: &Path) -> Result<(i64, String)> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(Error::InvalidSelection(format!(
-            "expected regular file at {}",
-            path.display()
-        )));
-    }
-    let bytes = fs::read(path)?;
-    let len = bytes.len() as i64;
-    if len <= 0 {
-        return Err(Error::InvalidSelection(format!(
-            "file is empty: {}",
-            path.display()
-        )));
-    }
-    let digest = Sha256::digest(&bytes);
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    Ok((len, hex))
+    CheckedFile::open(path)?.hash(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streams_a_multiblock_file_and_checks_for_changes() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.bin");
+        let mut out = fs::File::create(&path).unwrap();
+        assert!(hash_regular_file(&path).is_err());
+        for _ in 0..1000 {
+            out.write_all(&[b'a'; 1000]).unwrap();
+        }
+        let (size, digest) = hash_regular_file(&path).unwrap();
+        assert_eq!(size, 1_000_000);
+        assert_eq!(
+            digest,
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+
+        let opened = CheckedFile::open(&path).unwrap();
+        out.write_all(b"!").unwrap();
+        assert!(opened.check_stable(&path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_and_same_length_path_replacements() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.bin");
+        let link = dir.path().join("alias.bin");
+        fs::write(&path, b"abc").unwrap();
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(hash_regular_file(&link).is_err());
+        let opened = CheckedFile::open(&path).unwrap();
+        fs::rename(&path, dir.path().join("old.bin")).unwrap();
+        fs::write(&path, b"def").unwrap();
+        assert!(opened.check_stable(&path).is_err());
+    }
 
     #[test]
     fn canonical_bytes_and_artifact_id_are_deterministic_and_go_compatible() {
