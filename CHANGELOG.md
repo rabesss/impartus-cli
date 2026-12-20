@@ -3,6 +3,13 @@
 The Rust CLI and Rune GUI landed after 0.1.34. Earlier entries describe the
 versions released at the time, not the current workspaces.
 
+## [0.2.1](https://github.com/rabesss/impartus-cli/compare/impartus-cli-v0.2.0...impartus-cli-v0.2.1) (2026-12-20)
+
+
+### CI/CD
+
+* **deps:** bump oras-project/setup-oras from 2.0.4 to 2.0.5 ([0fa2ff1](https://github.com/rabesss/impartus-cli/commit/0fa2ff1ad665099accd6f78c596ea538eb9fa19e))
+
 ## [0.2.0](https://github.com/rabesss/impartus-cli/compare/impartus-cli-v0.1.34...impartus-cli-v0.2.0) (2026-12-20)
 
 
