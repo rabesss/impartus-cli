@@ -1057,13 +1057,47 @@ fn prepare_token_cache_dir(dir: &Path) -> Result<()> {
             dir.display()
         )));
     }
-    if meta.mode() & 0o022 != 0 {
+    let group_may_write = meta.mode() & 0o020 != 0 && !is_user_private_group(meta.gid());
+    if meta.mode() & 0o002 != 0 || group_may_write {
         return Err(Error::InvalidConfig(format!(
             "token cache directory {} must not be writable by group or others (chmod 700)",
             dir.display()
         )));
     }
     Ok(())
+}
+
+/// A user private group (umask 002 setups on Debian and Ubuntu) is the
+/// caller's own group and shares the login name, so group write adds no one.
+#[cfg(unix)]
+fn is_user_private_group(gid: u32) -> bool {
+    use std::ffi::CStr;
+    // SAFETY: `getegid` and `geteuid` have no preconditions and always succeed.
+    let (egid, euid) = unsafe { (libc::getegid(), libc::geteuid()) };
+    if gid != egid {
+        return false;
+    }
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: zeroed passwd/group structs are valid out-parameters, and each
+    // call writes strings only into `buf`, whose length it is given.
+    unsafe {
+        let mut pwd: libc::passwd = std::mem::zeroed();
+        let mut pwd_out = std::ptr::null_mut();
+        if libc::getpwuid_r(euid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut pwd_out) != 0
+            || pwd_out.is_null()
+        {
+            return false;
+        }
+        let user = CStr::from_ptr(pwd.pw_name).to_owned();
+        let mut grp: libc::group = std::mem::zeroed();
+        let mut grp_out = std::ptr::null_mut();
+        if libc::getgrgid_r(gid, &mut grp, buf.as_mut_ptr(), buf.len(), &mut grp_out) != 0
+            || grp_out.is_null()
+        {
+            return false;
+        }
+        CStr::from_ptr(grp.gr_name) == user.as_c_str()
+    }
 }
 
 #[cfg(not(unix))]
@@ -1206,7 +1240,7 @@ seg0.ts
         assert_eq!(mode(&nested), 0o700);
         assert_eq!(mode(&nested.join("token")), 0o600);
 
-        for open in [0o720, 0o702, 0o770, 0o777, 0o1777] {
+        for open in [0o702, 0o777, 0o1777] {
             let shared = dir.path().join(format!("shared-{open:o}"));
             fs::create_dir(&shared).unwrap();
             fs::set_permissions(&shared, fs::Permissions::from_mode(open)).unwrap();
@@ -1215,6 +1249,16 @@ seg0.ts
                 .to_string();
             assert!(err.contains("group or others"), "{open:o}: {err}");
             assert_eq!(fs::read_dir(&shared).unwrap().count(), 0);
+        }
+
+        // SAFETY: `getegid` has no preconditions and always succeeds.
+        let private_group = is_user_private_group(unsafe { libc::getegid() });
+        for group_write in [0o720, 0o770, 0o775] {
+            let shared = dir.path().join(format!("group-{group_write:o}"));
+            fs::create_dir(&shared).unwrap();
+            fs::set_permissions(&shared, fs::Permissions::from_mode(group_write)).unwrap();
+            let result = write_token_cache(&shared.join("token"), &token);
+            assert_eq!(result.is_ok(), private_group, "{group_write:o}: {result:?}");
         }
 
         let readable = dir.path().join("readable");
