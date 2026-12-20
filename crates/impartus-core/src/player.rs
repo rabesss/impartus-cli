@@ -501,6 +501,12 @@ impl ReservedRuntime {
     }
 }
 
+impl Drop for ReservedRuntime {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
 fn reserve_runtime_socket(runtime_base: Option<&Path>) -> Result<ReservedRuntime> {
     #[cfg(not(unix))]
     {
@@ -622,7 +628,10 @@ impl PlayerSession {
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::null())
+            .env_remove("IMPARTUS_USERNAME")
+            .env_remove("IMPARTUS_PASSWORD")
+            .kill_on_drop(true);
         cmd.process_group(0);
 
         let mut child = match cmd.spawn() {
@@ -759,6 +768,22 @@ impl PlayerSession {
     }
 }
 
+impl Drop for PlayerSession {
+    fn drop(&mut self) {
+        let child = self.child.get_mut();
+        if matches!(child.try_wait(), Ok(None)) {
+            #[cfg(unix)]
+            if let Some(pid) = child.id() {
+                // SAFETY: `pid` leads the process group created by `process_group(0)`.
+                unsafe {
+                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                }
+            }
+            let _ = child.start_kill();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,5 +872,53 @@ mod tests {
         assert!(matches!(disc, Error::PlayerDisconnected(_)));
 
         server.await.unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelled_start_kills_mpv_and_removes_its_socket_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let fake = dir.path().join("fake-mpv");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\necho $$ > {}\nexec sleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime_base = dir.path().join("rt");
+        std::fs::create_dir(&runtime_base).unwrap();
+        std::fs::set_permissions(&runtime_base, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let opts = PlayerOptions {
+            mpv_bin: fake,
+            runtime_base: Some(runtime_base.clone()),
+            connect_timeout: Duration::from_secs(20),
+            ..PlayerOptions::default()
+        };
+        let attempt =
+            tokio::time::timeout(Duration::from_secs(1), PlayerSession::start(opts)).await;
+        assert!(attempt.is_err());
+
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut gone = false;
+        for _ in 0..100 {
+            let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok();
+            if state.is_none_or(|s| s.split_whitespace().nth(2) == Some("Z")) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(gone, "mpv {pid} survived a cancelled start");
+        assert_eq!(std::fs::read_dir(&runtime_base).unwrap().count(), 0);
     }
 }

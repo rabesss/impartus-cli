@@ -15,13 +15,19 @@ use crate::crypto::derive_decryption_key;
 use crate::error::{Error, Result};
 use crate::models::{Course, Lecture, LoginResponse, ParsedPlaylist, StreamInfo};
 use crate::secrets::{
-    ExposeSecret, SecretString, normalize_bearer_token, redact_credentials, redact_token,
-    redact_url, strip_bearer_from_url,
+    ExposeSecret, SecretString, displayable_origin, normalize_bearer_token, redact_credentials,
+    redact_token, redact_url, withhold_bearer_from_url,
 };
 use crate::selection::Quality;
 
 const MAX_REDIRECTS: usize = 10;
 const MAX_PLAYLIST_SEGMENTS: usize = 50_000;
+pub const MAX_MEDIA_SEGMENT_BYTES: usize = 50 * 1024 * 1024;
+pub const MAX_PLAYLIST_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_MASTER_PLAYLIST_BYTES: usize = 1024 * 1024;
+pub const MAX_PLAYLIST_LINE_BYTES: usize = 1024 * 1024;
+pub const MAX_API_JSON_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_KEY_RESPONSE_BYTES: usize = 1024;
 
 #[derive(Clone)]
 pub struct ImpartusClient {
@@ -132,7 +138,7 @@ impl ImpartusClient {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| Error::Http(redact_credentials(&e.to_string(), &creds)))?;
+            .map_err(|e| Error::Http(redact_credentials(&e.without_url().to_string(), &creds)))?;
 
         let status = resp.status().as_u16();
         if status == 401 || status == 403 {
@@ -144,7 +150,10 @@ impl ImpartusClient {
         if status != 200 {
             return Err(Error::Http(format!("login failed with status {status}")));
         }
-        let body: LoginResponse = resp.json().await.map_err(|e| {
+        let raw = read_body_limited(resp, MAX_API_JSON_BYTES)
+            .await
+            .map_err(|e| Error::Http(redact_credentials(&e.to_string(), &creds)))?;
+        let body: LoginResponse = serde_json::from_slice(&raw).map_err(|e| {
             Error::Http(redact_credentials(
                 &format!("invalid login response: {e}"),
                 &creds,
@@ -189,7 +198,7 @@ impl ImpartusClient {
             .headers(auth_headers(token)?)
             .send()
             .await
-            .map_err(|e| Error::Http(redact_token(&e.to_string(), token)))?;
+            .map_err(|e| http_error(e, token))?;
         Ok(resp.status().as_u16() == 200)
     }
 
@@ -202,11 +211,9 @@ impl ImpartusClient {
             .headers(auth_headers(&token)?)
             .send()
             .await
-            .map_err(|e| Error::Http(redact_token(&e.to_string(), &token)))?;
+            .map_err(|e| http_error(e, &token))?;
         check_auth(&resp, "courses")?;
-        resp.json::<Vec<Course>>()
-            .await
-            .map_err(|e| Error::Http(redact_token(&e.to_string(), &token)))
+        read_json(resp, &token).await
     }
 
     pub async fn get_lectures(&self, subject_id: i64, session_id: i64) -> Result<Vec<Lecture>> {
@@ -218,12 +225,9 @@ impl ImpartusClient {
             .headers(auth_headers(&token)?)
             .send()
             .await
-            .map_err(|e| Error::Http(redact_token(&e.to_string(), &token)))?;
+            .map_err(|e| http_error(e, &token))?;
         check_auth(&resp, "lectures")?;
-        let mut lectures = resp
-            .json::<Vec<Lecture>>()
-            .await
-            .map_err(|e| Error::Http(redact_token(&e.to_string(), &token)))?;
+        let mut lectures: Vec<Lecture> = read_json(resp, &token).await?;
         for l in &mut lectures {
             if l.subject_id == 0 {
                 l.subject_id = subject_id;
@@ -243,8 +247,10 @@ impl ImpartusClient {
             .append_pair("token", normalize_bearer_token(token.expose_secret()))
             .append_pair("type", "index.m3u8");
 
-        let body = self.get_media_text(&url, &token).await?;
-        parse_master_playlist(&body, &url)
+        let (body, final_url) = self
+            .get_media_text(&url, &token, MAX_MASTER_PLAYLIST_BYTES)
+            .await?;
+        parse_master_playlist(&body, &final_url)
     }
 
     pub async fn get_parsed_playlist(
@@ -254,8 +260,10 @@ impl ImpartusClient {
     ) -> Result<ParsedPlaylist> {
         let token = self.require_token().await?;
         let parsed_url = Url::parse(stream_url)?;
-        let body = self.get_media_text(&parsed_url, &token).await?;
-        parse_media_playlist(&body, &parsed_url, lecture)
+        let (body, final_url) = self
+            .get_media_text(&parsed_url, &token, MAX_PLAYLIST_BYTES)
+            .await?;
+        parse_media_playlist(&body, &final_url, lecture)
     }
 
     /// Fetches the master stream list for `lecture`, selects `quality`, and parses its media playlist.
@@ -273,14 +281,16 @@ impl ImpartusClient {
     /// Fetches and derives the zeroized AES decryption key from an Impartus HLS `#EXT-X-KEY` URI.
     pub async fn fetch_decryption_key(&self, key_url: &str) -> Result<Zeroizing<Vec<u8>>> {
         let parsed = Url::parse(key_url)?;
-        let raw = self.get_media_bytes_limited(&parsed, 1024).await?;
+        let (raw, _) = self.fetch_media(&parsed, MAX_KEY_RESPONSE_BYTES).await?;
         derive_decryption_key(&raw)
     }
 
-    /// Fetches media/key bytes while enforcing `mediaOrigins`, `strictMediaOrigins`,
-    /// HTTPS downgrade protection, and up to 10 safe redirects.
+    /// Fetches one media segment (at most [`MAX_MEDIA_SEGMENT_BYTES`]) while enforcing
+    /// `mediaOrigins`, `strictMediaOrigins`, HTTPS downgrade protection, and up to 10
+    /// safe redirects.
     pub async fn get_media_bytes(&self, initial_url: &Url) -> Result<Vec<u8>> {
-        self.get_media_bytes_limited(initial_url, usize::MAX).await
+        self.get_media_bytes_limited(initial_url, MAX_MEDIA_SEGMENT_BYTES)
+            .await
     }
 
     /// Fetches media/key bytes enforcing a strict upper byte bound `max_bytes`.
@@ -289,7 +299,22 @@ impl ImpartusClient {
         initial_url: &Url,
         max_bytes: usize,
     ) -> Result<Vec<u8>> {
+        let (mut body, _) = self.fetch_media(initial_url, max_bytes).await?;
+        Ok(std::mem::take(&mut *body))
+    }
+
+    /// Returns the body and the URL it was finally served from, so relative
+    /// references resolve against the post-redirect location.
+    async fn fetch_media(
+        &self,
+        initial_url: &Url,
+        max_bytes: usize,
+    ) -> Result<(Zeroizing<Vec<u8>>, Url)> {
         let token = self.require_token().await?;
+        let label = |origin: &str| {
+            displayable_origin(origin, &token).unwrap_or_else(|| "[redacted origin]".into())
+        };
+        let initial_origin = origin_key(initial_url);
         let mut current_url = initial_url.clone();
 
         for hop in 0..=MAX_REDIRECTS {
@@ -298,13 +323,20 @@ impl ImpartusClient {
             let is_allowed = self.allowed_origins.contains(&origin);
 
             if !is_allowed && self.strict_media_origins {
-                return Err(Error::StrictMediaOriginRefused { origin });
+                return Err(Error::StrictMediaOriginRefused {
+                    origin: label(&origin),
+                });
             }
 
             let request_url = if is_allowed {
                 current_url.clone()
             } else {
-                strip_bearer_from_url(&current_url, &token)
+                withhold_bearer_from_url(&current_url, &token).ok_or_else(|| {
+                    Error::Http(
+                        "refused to send a URL carrying the session token to an unlisted media origin"
+                            .into(),
+                    )
+                })?
             };
 
             let mut req = self.http.get(request_url.clone());
@@ -312,17 +344,14 @@ impl ImpartusClient {
                 req = req.headers(auth_headers(&token)?);
             }
 
-            let mut resp = req
-                .send()
-                .await
-                .map_err(|e| Error::Http(redact_token(&e.to_string(), &token)))?;
+            let resp = req.send().await.map_err(|e| http_error(e, &token))?;
             let status = resp.status().as_u16();
 
             if resp.status().is_redirection() {
                 if hop == MAX_REDIRECTS {
                     return Err(Error::Http(format!(
                         "too many redirects fetching {}",
-                        redact_url(request_url.as_str())
+                        redact_token(&redact_url(request_url.as_str()), &token)
                     )));
                 }
                 let loc = resp
@@ -331,7 +360,6 @@ impl ImpartusClient {
                     .and_then(|v| v.to_str().ok())
                     .ok_or_else(|| Error::Http("redirect missing Location header".into()))?;
                 let next_url = current_url.join(loc)?;
-                // Block HTTPS -> remote HTTP downgrade
                 if current_url.scheme() == "https"
                     && next_url.scheme() == "http"
                     && !is_loopback_url(&next_url)
@@ -341,14 +369,24 @@ impl ImpartusClient {
                     ));
                 }
                 let next_origin = origin_key(&next_url);
-                if is_allowed && !self.allowed_origins.contains(&next_origin) {
+                let next_allowed = self.allowed_origins.contains(&next_origin);
+                if is_allowed && !next_allowed {
                     if self.strict_media_origins {
                         return Err(Error::StrictMediaOriginRefused {
-                            origin: next_origin,
+                            origin: label(&next_origin),
                         });
                     }
                     return Err(Error::Http(format!(
-                        "refused redirect from authorized origin {origin} to unlisted origin {next_origin}"
+                        "refused redirect from authorized origin {} to unlisted origin {}",
+                        label(&origin),
+                        label(&next_origin)
+                    )));
+                }
+                if !is_allowed && !next_allowed && next_origin != initial_origin {
+                    return Err(Error::Http(format!(
+                        "refused redirect from unlisted origin {} to another unlisted origin {}",
+                        label(&origin),
+                        label(&next_origin)
                     )));
                 }
                 current_url = next_url;
@@ -357,7 +395,10 @@ impl ImpartusClient {
 
             if status == 401 || status == 403 {
                 if !is_allowed {
-                    return Err(Error::UnconfiguredMediaOrigin { origin, status });
+                    return Err(Error::UnconfiguredMediaOrigin {
+                        origin: label(&origin),
+                        status,
+                    });
                 }
                 return Err(Error::Authentication {
                     operation: "media".into(),
@@ -367,46 +408,45 @@ impl ImpartusClient {
             if !resp.status().is_success() {
                 return Err(Error::Http(format!(
                     "media request to {} failed with status {status}",
-                    redact_url(request_url.as_str())
+                    redact_token(&redact_url(request_url.as_str()), &token)
                 )));
             }
-            if let Some(cl) = resp.content_length() {
-                if cl > max_bytes as u64 {
-                    return Err(Error::Http(format!(
-                        "media response exceeds maximum size of {max_bytes} bytes"
-                    )));
-                }
-            }
-            let cap = resp
-                .content_length()
-                .and_then(|c| usize::try_from(c).ok())
-                .map(|c| c.min(max_bytes).min(4 * 1024 * 1024))
-                .unwrap_or(0);
-            let mut out = Vec::with_capacity(cap);
-            while let Some(chunk) = resp
-                .chunk()
+            let body = read_body_limited(resp, max_bytes)
                 .await
-                .map_err(|e| Error::Http(redact_token(&e.to_string(), &token)))?
-            {
-                if out.len().saturating_add(chunk.len()) > max_bytes {
-                    return Err(Error::Http(format!(
-                        "media response exceeds maximum size of {max_bytes} bytes"
-                    )));
-                }
-                out.extend_from_slice(&chunk);
-            }
-            return Ok(out);
+                .map_err(|e| match e {
+                    Error::Http(msg) => Error::Http(redact_token(&msg, &token)),
+                    other => other,
+                })?;
+            return Ok((body, current_url));
         }
 
         Err(Error::Http("exceeded maximum redirects".into()))
     }
 
-    async fn get_media_text(&self, url: &Url, token: &SecretString) -> Result<String> {
-        let bytes = self.get_media_bytes(url).await.map_err(|e| match e {
-            Error::Http(msg) => Error::Http(redact_token(&msg, token)),
-            other => other,
-        })?;
-        String::from_utf8(bytes).map_err(|e| Error::PlaylistParse(e.to_string()))
+    async fn get_media_text(
+        &self,
+        url: &Url,
+        token: &SecretString,
+        max_bytes: usize,
+    ) -> Result<(String, Url)> {
+        let (mut bytes, final_url) =
+            self.fetch_media(url, max_bytes)
+                .await
+                .map_err(|e| match e {
+                    Error::Http(msg) => Error::Http(redact_token(&msg, token)),
+                    other => other,
+                })?;
+        let text = String::from_utf8(std::mem::take(&mut *bytes))
+            .map_err(|_| Error::PlaylistParse("playlist is not valid UTF-8".into()))?;
+        if text
+            .lines()
+            .any(|line| line.len() > MAX_PLAYLIST_LINE_BYTES)
+        {
+            return Err(Error::PlaylistParse(format!(
+                "playlist line exceeds maximum size of {MAX_PLAYLIST_LINE_BYTES} bytes"
+            )));
+        }
+        Ok((text, final_url))
     }
 
     async fn require_token(&self) -> Result<SecretString> {
@@ -465,6 +505,61 @@ fn check_auth(resp: &reqwest::Response, op: &str) -> Result<()> {
         return Err(Error::Http(format!("{op} failed with status {status}")));
     }
     Ok(())
+}
+
+fn http_error(e: reqwest::Error, token: &SecretString) -> Error {
+    Error::Http(redact_token(&e.without_url().to_string(), token))
+}
+
+/// Reads a response body, refusing more than `max_bytes`. The buffer is
+/// zeroized on drop, so a partial key response never lingers in memory.
+async fn read_body_limited(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let too_large = || {
+        Error::Http(format!(
+            "response exceeds maximum size of {max_bytes} bytes"
+        ))
+    };
+    if resp
+        .content_length()
+        .is_some_and(|cl| cl > max_bytes as u64)
+    {
+        return Err(too_large());
+    }
+    let initial = resp
+        .content_length()
+        .and_then(|c| usize::try_from(c).ok())
+        .unwrap_or(0)
+        .max(if max_bytes <= 64 * 1024 { max_bytes } else { 0 })
+        .min(max_bytes)
+        .min(4 * 1024 * 1024);
+    let mut out = Zeroizing::new(Vec::with_capacity(initial));
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| Error::Http(e.without_url().to_string()))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(too_large());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+async fn read_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    token: &SecretString,
+) -> Result<T> {
+    let body = read_body_limited(resp, MAX_API_JSON_BYTES)
+        .await
+        .map_err(|e| match e {
+            Error::Http(msg) => Error::Http(redact_token(&msg, token)),
+            other => other,
+        })?;
+    serde_json::from_slice(&body).map_err(|e| Error::Http(redact_token(&e.to_string(), token)))
 }
 
 /// Parses an HLS master playlist into `(quality, resolved_url)` entries.
@@ -595,33 +690,45 @@ pub fn parse_media_playlist(body: &str, base: &Url, lecture: &Lecture) -> Result
         if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
-            let (method, uri, iv) = parse_hls_key_attrs(rest)?;
-            if let Some(iv_val) = iv {
-                if !is_zero_iv(&iv_val) {
-                    return Err(Error::PlaylistParse(format!(
-                        "unsupported non-zero EXT-X-KEY IV: {iv_val}"
-                    )));
-                }
-            }
+        if line.starts_with("#EXT-X-KEY") {
+            let rest = line.strip_prefix("#EXT-X-KEY:").ok_or_else(|| {
+                Error::PlaylistParse("invalid playlist key: malformed EXT-X-KEY tag".into())
+            })?;
+            let mut attrs = parse_hls_attributes(rest)?;
+            let method = attrs
+                .remove("METHOD")
+                .map(|m| m.trim().to_ascii_uppercase());
             match method.as_deref() {
                 Some("NONE") => {
                     active_method_is_none = true;
                     active_key = None;
                 }
                 Some("AES-128") | Some("ENCRYPTION") | None => {
-                    let raw_uri = uri.ok_or_else(|| {
-                        Error::PlaylistParse("encrypted EXT-X-KEY missing URI".into())
+                    if let Some(iv) = attrs.remove("IV") {
+                        validate_playlist_key_iv(&iv)?;
+                    }
+                    let raw_uri = attrs.remove("URI").ok_or_else(|| {
+                        Error::PlaylistParse(
+                            "invalid playlist key: encrypted key has no URI".into(),
+                        )
                     })?;
-                    let resolved = base.join(&raw_uri)?;
+                    let raw_uri = raw_uri.trim();
+                    if raw_uri.is_empty() {
+                        return Err(Error::PlaylistParse(
+                            "invalid playlist key: empty URI".into(),
+                        ));
+                    }
+                    let resolved = base.join(raw_uri).map_err(|_| {
+                        Error::PlaylistParse("invalid playlist key: malformed URI".into())
+                    })?;
                     validate_media_url(&resolved)?;
                     active_method_is_none = false;
                     active_key = Some(resolved.to_string());
                 }
-                Some(other) => {
-                    return Err(Error::PlaylistParse(format!(
-                        "unsupported EXT-X-KEY METHOD={other}"
-                    )));
+                Some(_) => {
+                    return Err(Error::PlaylistParse(
+                        "unsupported HLS encryption method: only AES-128 is supported".into(),
+                    ));
                 }
             }
         } else if line == "#EXT-X-DISCONTINUITY" {
@@ -688,70 +795,78 @@ pub fn parse_media_playlist(body: &str, base: &Url, lecture: &Lecture) -> Result
     })
 }
 
-fn parse_hls_key_attrs(attrs: &str) -> Result<(Option<String>, Option<String>, Option<String>)> {
-    let mut method = None;
-    let mut uri = None;
-    let mut iv = None;
-    let bytes = attrs.as_bytes();
-    let mut i = 0;
-
+/// Parses an HLS attribute list. Names are upper-cased; a repeated name, an
+/// empty name, a stray quote, or a quoted value not followed by a comma is an
+/// error, so an ambiguous key line cannot be read two ways.
+fn parse_hls_attributes(list: &str) -> Result<std::collections::HashMap<String, String>> {
+    let malformed =
+        || Error::PlaylistParse("invalid playlist key: malformed attribute list".into());
+    let bytes = list.as_bytes();
+    let skip_blanks = |mut i: usize| {
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
+        i
+    };
+    let mut attrs = std::collections::HashMap::new();
+    let mut i = skip_blanks(0);
     while i < bytes.len() {
-        while i < bytes.len() && (bytes[i] == b',' || bytes[i].is_ascii_whitespace()) {
-            i += 1;
+        let eq = list[i..].find('=').ok_or_else(malformed)?;
+        let name = list[i..i + eq].trim().to_ascii_uppercase();
+        if name.is_empty() || name.contains([',', '"']) {
+            return Err(malformed());
         }
-        if i >= bytes.len() {
-            break;
-        }
-        let k_start = i;
-        while i < bytes.len() && bytes[i] != b'=' {
-            i += 1;
-        }
-        if i >= bytes.len() {
+        let value_start = i + eq + 1;
+        let quoted = skip_blanks(value_start);
+        let (value, next) = if quoted < bytes.len() && bytes[quoted] == b'"' {
+            let close = list[quoted + 1..].find('"').ok_or_else(|| {
+                Error::PlaylistParse("invalid playlist key: unterminated quoted attribute".into())
+            })?;
+            let value = list[quoted + 1..quoted + 1 + close].to_string();
+            let next = skip_blanks(quoted + close + 2);
+            if next < bytes.len() && bytes[next] != b',' {
+                return Err(malformed());
+            }
+            (value, next)
+        } else {
+            let comma = list[value_start..]
+                .find(',')
+                .map_or(bytes.len(), |c| value_start + c);
+            let value = list[value_start..comma].trim();
+            if value.contains('"') {
+                return Err(malformed());
+            }
+            (value.to_string(), comma)
+        };
+        if attrs.insert(name, value).is_some() {
             return Err(Error::PlaylistParse(
-                "malformed EXT-X-KEY attributes".into(),
+                "invalid playlist key: repeated attribute".into(),
             ));
         }
-        let key = attrs[k_start..i].trim().to_ascii_uppercase();
-        i += 1; // skip '='
-        let val = if i < bytes.len() && bytes[i] == b'"' {
+        i = next;
+        if i < bytes.len() && bytes[i] == b',' {
             i += 1;
-            let v_start = i;
-            while i < bytes.len() && bytes[i] != b'"' {
-                i += 1;
-            }
-            if i >= bytes.len() {
-                return Err(Error::PlaylistParse(
-                    "unterminated quoted EXT-X-KEY value".into(),
-                ));
-            }
-            let s = attrs[v_start..i].to_string();
-            i += 1; // skip closing '"'
-            s
-        } else {
-            let v_start = i;
-            while i < bytes.len() && bytes[i] != b',' {
-                i += 1;
-            }
-            attrs[v_start..i].trim().to_string()
-        };
-
-        match key.as_str() {
-            "METHOD" => method = Some(val.to_ascii_uppercase()),
-            "URI" => uri = Some(val),
-            "IV" => iv = Some(val),
-            _ => {}
         }
+        i = skip_blanks(i);
     }
-    Ok((method, uri, iv))
+    Ok(attrs)
 }
 
-fn is_zero_iv(iv: &str) -> bool {
-    let stripped = iv
-        .trim()
+/// Accepts only a zero IV written as an HLS hexadecimal integer (`0x`/`0X`, at
+/// most 128 bits). Upstream text is never echoed.
+fn validate_playlist_key_iv(iv: &str) -> Result<()> {
+    let trimmed = iv.trim();
+    let digits = trimmed
         .strip_prefix("0x")
-        .or_else(|| iv.trim().strip_prefix("0X"))
-        .unwrap_or(iv.trim());
-    !stripped.is_empty() && stripped.chars().all(|c| c == '0')
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .filter(|d| !d.is_empty() && d.len() <= 32 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| Error::PlaylistParse("invalid playlist key: malformed IV".into()))?;
+    if digits.bytes().any(|b| b != b'0') {
+        return Err(Error::PlaylistParse(
+            "unsupported HLS key IV: only a zero IV is supported".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn read_token_cache(path: &Path) -> Result<Option<SecretString>> {
@@ -928,5 +1043,53 @@ seg1.ts
 seg0.ts
 ";
         assert!(parse_media_playlist(nonzero_iv, &base, &lec).is_err());
+    }
+
+    fn lecture_for_tests() -> Lecture {
+        serde_json::from_value(serde_json::json!({"ttid": 1, "topic": "t", "seqNo": 1})).unwrap()
+    }
+
+    #[test]
+    fn malformed_key_tags_never_read_as_clear() {
+        let base = Url::parse("https://a.impartus.com/p/index.m3u8").unwrap();
+        for tag in [
+            "#EXT-X-KEY",
+            "#EXT-X-KEY METHOD=AES-128,URI=\"k\"",
+            "#EXT-X-KEYMETHOD=AES-128",
+            "#EXT-X-KEY:METHOD=AES-128,METHOD=NONE,URI=\"k\"",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"\"",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"k\"IV=0x0",
+            "#EXT-X-KEY:METHOD=AES-128,URI=k\"",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=00000000",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=0xZZ",
+        ] {
+            let body = format!("#EXTM3U\n{tag}\n#EXTINF:1,\nseg.ts\n");
+            assert!(
+                parse_media_playlist(&body, &base, &lecture_for_tests()).is_err(),
+                "{tag}"
+            );
+        }
+        let ok = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128, URI = \"k,1\" ,IV=0X0\n#EXTINF:1,\nseg.ts\n";
+        let parsed = parse_media_playlist(ok, &base, &lecture_for_tests()).unwrap();
+        assert_eq!(
+            parsed.key_url.as_deref(),
+            Some("https://a.impartus.com/p/k,1")
+        );
+    }
+
+    #[test]
+    fn key_errors_do_not_echo_upstream_values() {
+        let base = Url::parse("https://a.impartus.com/p/index.m3u8").unwrap();
+        for tag in [
+            "#EXT-X-KEY:METHOD=SECRET-tok_abc,URI=\"k\"",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=0x01tok",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=0x1",
+        ] {
+            let body = format!("#EXTM3U\n{tag}\n#EXTINF:1,\nseg.ts\n");
+            let err = parse_media_playlist(&body, &base, &lecture_for_tests())
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("tok") && !err.contains("0x1"), "{err}");
+        }
     }
 }

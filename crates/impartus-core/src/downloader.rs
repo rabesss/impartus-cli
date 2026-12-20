@@ -344,7 +344,7 @@ pub async fn download_view_chunks(
             let events = events.clone();
             async move {
                 let target = ws.join(format!("{prefix}_{idx:05}.ts"));
-                let resumed = match fs::metadata(&target).await {
+                let resumed = match fs::symlink_metadata(&target).await {
                     Ok(meta) if meta.is_file() && meta.len() > 0 => Some(meta),
                     _ => None,
                 };
@@ -457,8 +457,18 @@ pub async fn write_local_m3u8(
         content.push('\n');
     }
     content.push_str("#EXT-X-ENDLIST\n");
-    fs::write(manifest_path, content).await?;
-    Ok(())
+    if fs::symlink_metadata(manifest_path)
+        .await
+        .is_ok_and(|meta| !meta.is_file())
+    {
+        return Err(Error::Io(std::io::Error::other(
+            "local playlist path exists and is not a regular file",
+        )));
+    }
+    let dir = manifest_dir
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    write_chunk_atomically(dir, manifest_path, content.as_bytes(), true).await
 }
 
 /// Runs FFmpeg into a same-directory `.part` file using explicit `-f <muxer>`,
@@ -1638,5 +1648,26 @@ mod tests {
         drop(pending);
         assert!(!output.exists());
         assert!(part_files(dir.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_playlist_is_private_and_refuses_symlink_targets() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let manifest = dir.path().join("1_first.m3u8");
+        let chunk = dir.path().join("first_00000.ts");
+        write_local_m3u8(&manifest, std::slice::from_ref(&chunk), &[2.0])
+            .await
+            .unwrap();
+        let mode = std::fs::metadata(&manifest).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let decoy = dir.path().join("decoy");
+        std::fs::write(&decoy, b"keep").unwrap();
+        let linked = dir.path().join("2_first.m3u8");
+        std::os::unix::fs::symlink(&decoy, &linked).unwrap();
+        assert!(write_local_m3u8(&linked, &[chunk], &[2.0]).await.is_err());
+        assert_eq!(std::fs::read(&decoy).unwrap(), b"keep");
     }
 }

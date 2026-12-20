@@ -12,13 +12,15 @@ use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
@@ -36,6 +38,10 @@ use crate::models::ParsedPlaylist;
 use crate::selection::{Quality, View};
 
 pub const MAX_SEGMENT_BYTES: usize = 50 * 1024 * 1024;
+const MAX_PROXY_CONNECTIONS: usize = 64;
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const TRANSCODE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_FFMPEG_STDERR_BYTES: usize = 16 * 1024;
 pub const DEFAULT_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const DEFAULT_CACHE_MAX_SEGMENTS: usize = 64;
 pub const DEFAULT_PREFETCH_AHEAD: usize = 2;
@@ -257,6 +263,19 @@ impl LruSegmentCache {
         self.entries.insert(key, value);
         self.order.push_back(key);
     }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+fn shutting_down() -> SegmentFetchOutcome {
+    SegmentFetchOutcome::Err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "playback is shutting down".into(),
+    )
 }
 
 type InFlightMap = HashMap<(StreamView, usize), watch::Receiver<Option<SegmentFetchOutcome>>>;
@@ -272,6 +291,7 @@ struct ProxyState {
     audio_mode: AudioStreamMode,
     ffmpeg_bin: PathBuf,
     key_slot: RwLock<KeySlot>,
+    closed: AtomicBool,
     cache: Mutex<LruSegmentCache>,
     in_flight: Mutex<InFlightMap>,
     prefetch_ahead: usize,
@@ -295,6 +315,18 @@ impl ProxyState {
         }
     }
 
+    fn view_is_playable(&self, view: StreamView) -> bool {
+        let (has_left, has_right) = self.playable_views();
+        match view {
+            StreamView::Left => has_left,
+            StreamView::Right => has_right,
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
     fn view_urls(&self, view: StreamView) -> &[String] {
         match view {
             StreamView::Left => &self.playlist.first_view_urls,
@@ -302,43 +334,57 @@ impl ProxyState {
         }
     }
 
+    /// Shares one fetch/decrypt/transcode per segment. The work runs in its own
+    /// task, so a request cancelled mid-fetch (mpv closes connections on seek)
+    /// never strands the shared entry, and a waiter that sees the producer
+    /// vanish retries instead of failing for the rest of the session.
     async fn fetch_segment(self: &Arc<Self>, view: StreamView, idx: usize) -> SegmentFetchOutcome {
         let key = (view, idx);
-        if let Some(hit) = self.cache.lock().await.get(key) {
-            return SegmentFetchOutcome::Ok(hit);
-        }
-
-        // Single-flight deduplication: share an in-progress fetch/decrypt/transcode.
-        let (rx_existing, tx_owned) = {
-            let mut map = self.in_flight.lock().await;
-            if let Some(rx) = map.get(&key) {
-                (Some(rx.clone()), None)
-            } else {
-                let (tx, rx) = watch::channel(None);
-                map.insert(key, rx);
-                (None, Some(tx))
+        for _ in 0..3 {
+            if self.is_closed() {
+                return shutting_down();
             }
-        };
+            if let Some(hit) = self.cache.lock().await.get(key) {
+                return SegmentFetchOutcome::Ok(hit);
+            }
 
-        if let Some(mut rx) = rx_existing {
-            let _ = rx.wait_for(|v| v.is_some()).await;
-            return rx.borrow().clone().unwrap_or_else(|| {
-                SegmentFetchOutcome::Err(StatusCode::BAD_GATEWAY, "segment fetch canceled".into())
-            });
-        }
+            let mut rx = {
+                let mut map = self.in_flight.lock().await;
+                match map.get(&key) {
+                    Some(rx) => rx.clone(),
+                    None => {
+                        let (tx, rx) = watch::channel(None);
+                        map.insert(key, rx.clone());
+                        let state = Arc::clone(self);
+                        tokio::spawn(async move {
+                            let outcome = state.compute_segment(view, idx).await;
+                            if let SegmentFetchOutcome::Ok(bytes) = &outcome {
+                                if !state.is_closed() {
+                                    state.cache.lock().await.insert(key, bytes.clone());
+                                }
+                            }
+                            state.in_flight.lock().await.remove(&key);
+                            let _ = tx.send(Some(outcome));
+                        });
+                        rx
+                    }
+                }
+            };
 
-        let outcome = self.compute_segment(view, idx).await;
-        if let SegmentFetchOutcome::Ok(bytes) = &outcome {
-            self.cache.lock().await.insert(key, bytes.clone());
-        }
-        {
+            if rx.wait_for(|v| v.is_some()).await.is_ok() {
+                if let Some(outcome) = rx.borrow().clone() {
+                    return outcome;
+                }
+            }
             let mut map = self.in_flight.lock().await;
-            map.remove(&key);
+            if map
+                .get(&key)
+                .is_some_and(|current| current.same_channel(&rx))
+            {
+                map.remove(&key);
+            }
         }
-        if let Some(tx) = tx_owned {
-            let _ = tx.send(Some(outcome.clone()));
-        }
-        outcome
+        SegmentFetchOutcome::Err(StatusCode::BAD_GATEWAY, "segment fetch failed".into())
     }
 
     async fn compute_segment(&self, view: StreamView, idx: usize) -> SegmentFetchOutcome {
@@ -352,7 +398,7 @@ impl ProxyState {
         // Check key availability before hitting the network if shutting down.
         {
             let slot = self.key_slot.read().await;
-            if slot.closed {
+            if slot.closed || self.is_closed() {
                 return SegmentFetchOutcome::Err(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "playback is shutting down".into(),
@@ -459,7 +505,7 @@ impl ProxyState {
                 let Ok(_permit) = state.prefetch_sem.clone().acquire_owned().await else {
                     return;
                 };
-                if state.key_slot.read().await.closed {
+                if state.is_closed() || state.key_slot.read().await.closed {
                     return;
                 }
                 if state.cache.lock().await.get((view, next_idx)).is_some() {
@@ -540,6 +586,7 @@ impl PlaybackStream {
                 .ffmpeg_bin
                 .unwrap_or_else(|| PathBuf::from("ffmpeg")),
             key_slot: RwLock::new(key_slot),
+            closed: AtomicBool::new(false),
             cache: Mutex::new(LruSegmentCache::new(
                 options.cache_max_bytes,
                 options.cache_max_segments,
@@ -551,6 +598,7 @@ impl PlaybackStream {
         });
 
         let accept_state = Arc::clone(&state);
+        let connections = Arc::new(Semaphore::new(MAX_PROXY_CONNECTIONS));
         let accept_task = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -563,15 +611,22 @@ impl PlaybackStream {
                         let Ok((stream, _peer)) = accepted else {
                             break;
                         };
+                        let Ok(permit) = Arc::clone(&connections).try_acquire_owned() else {
+                            drop(stream);
+                            continue;
+                        };
                         let conn_state = Arc::clone(&accept_state);
                         let mut conn_shutdown = shutdown_rx.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             let io = TokioIo::new(stream);
                             let svc = service_fn(move |req: Request<Incoming>| {
                                 let st = Arc::clone(&conn_state);
                                 async move { Ok::<_, std::convert::Infallible>(handle_request(st, req).await) }
                             });
                             let conn = http1::Builder::new()
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(HEADER_READ_TIMEOUT)
                                 .keep_alive(true)
                                 .serve_connection(io, svc);
                             tokio::pin!(conn);
@@ -639,7 +694,9 @@ impl PlaybackStream {
     }
 
     async fn stop_inner(&mut self) {
+        self.state.closed.store(true, Ordering::Release);
         self.state.key_slot.write().await.close();
+        self.state.cache.lock().await.clear();
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(true);
         }
@@ -652,8 +709,18 @@ impl PlaybackStream {
 
 impl Drop for PlaybackStream {
     fn drop(&mut self) {
+        self.state.closed.store(true, Ordering::Release);
         if let Ok(mut slot) = self.state.key_slot.try_write() {
             slot.close();
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let state = Arc::clone(&self.state);
+            handle.spawn(async move { state.key_slot.write().await.close() });
+        }
+        if let Ok(mut cache) = self.state.cache.try_lock() {
+            cache.clear();
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let state = Arc::clone(&self.state);
+            handle.spawn(async move { state.cache.lock().await.clear() });
         }
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(true);
@@ -709,6 +776,9 @@ async fn handle_request(state: Arc<ProxyState>, req: Request<Incoming>) -> Respo
             let Ok(idx) = idx_str.parse::<usize>() else {
                 return plain_response(StatusCode::BAD_REQUEST, "invalid segment index");
             };
+            if !state.view_is_playable(view) {
+                return plain_response(StatusCode::NOT_FOUND, "view not selected");
+            }
             if idx >= state.view_urls(view).len() {
                 return plain_response(StatusCode::NOT_FOUND, "segment index out of range");
             }
@@ -855,7 +925,11 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 async fn transcode_ts_audio_to_mp3(ffmpeg_bin: &Path, input: Vec<u8>) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+
     let mut child = Command::new(ffmpeg_bin)
+        .env_remove("IMPARTUS_USERNAME")
+        .env_remove("IMPARTUS_PASSWORD")
         .args([
             "-hide_banner",
             "-loglevel",
@@ -896,15 +970,52 @@ async fn transcode_ts_audio_to_mp3(ffmpeg_bin: &Path, input: Vec<u8>) -> Result<
         });
     }
 
-    let out = child.wait_with_output().await?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| Error::Ffmpeg("ffmpeg stdout unavailable".into()))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| Error::Ffmpeg("ffmpeg stderr unavailable".into()))?;
+    let run = async {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let read_out = async {
+            (&mut stdout)
+                .take(MAX_SEGMENT_BYTES as u64 + 1)
+                .read_to_end(&mut out)
+                .await
+        };
+        let read_err = async {
+            (&mut stderr)
+                .take(MAX_FFMPEG_STDERR_BYTES as u64)
+                .read_to_end(&mut err)
+                .await
+        };
+        let (r_out, r_err) = tokio::join!(read_out, read_err);
+        r_out?;
+        r_err?;
+        if out.len() > MAX_SEGMENT_BYTES {
+            let _ = child.start_kill();
+            return Err(Error::Ffmpeg(
+                "ffmpeg output exceeds the segment size limit".into(),
+            ));
+        }
+        let status = child.wait().await?;
+        Ok::<_, Error>((status, out, err))
+    };
+    let (status, out, err) = tokio::time::timeout(TRANSCODE_TIMEOUT, run)
+        .await
+        .map_err(|_| Error::Ffmpeg("ffmpeg transcode timed out".into()))??;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&err);
         return Err(Error::Ffmpeg(stderr.trim().to_string()));
     }
-    if out.stdout.is_empty() {
+    if out.is_empty() {
         return Err(Error::Ffmpeg("ffmpeg produced empty MPEG-TS output".into()));
     }
-    Ok(out.stdout)
+    Ok(out)
 }
 
 /// Stream-only playback resume checkpoint persisted outside SQLite `library.db`
@@ -1350,5 +1461,104 @@ mod tests {
         assert!(saved.completed);
         assert_eq!(saved.last_view, "left");
         assert_eq!(saved.last_quality, "450");
+    }
+
+    #[tokio::test]
+    async fn cancelled_segment_request_does_not_poison_later_requests() {
+        let aes_key = [0x24u8; 16];
+        let mut raw_key = vec![0xAA, 0xBB];
+        raw_key.extend(aes_key.iter().rev().copied());
+        let plain = b"slow-segment-payload-0123456789".to_vec();
+        let cipher = Arc::new(encrypt_aes128_zero_iv(&plain, &aes_key));
+        let raw_key = Arc::new(raw_key);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let origin = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let rk = Arc::clone(&raw_key);
+                let body = Arc::clone(&cipher);
+                tokio::spawn(async move {
+                    let svc = service_fn(move |req: Request<Incoming>| {
+                        let rk = Arc::clone(&rk);
+                        let body = Arc::clone(&body);
+                        async move {
+                            let bytes = match req.uri().path() {
+                                "/api/user/profile" => Bytes::from_static(b"{}"),
+                                "/key" => Bytes::from((*rk).clone()),
+                                _ => {
+                                    tokio::time::sleep(Duration::from_millis(300)).await;
+                                    Bytes::from((*body).clone())
+                                }
+                            };
+                            Ok::<_, std::convert::Infallible>(Response::new(Full::new(bytes)))
+                        }
+                    });
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+
+        let cfg = Config {
+            base_url: format!("{base}/api"),
+            token: SecretString::from("tok_test".to_string()),
+            username: "u".into(),
+            password: SecretString::from("p".to_string()),
+            ..Default::default()
+        };
+        let client = ImpartusClient::from_config(&cfg).unwrap();
+        assert!(client.try_cached_login(&cfg).await.unwrap());
+        let playlist = ParsedPlaylist {
+            key_url: Some(format!("{base}/key")),
+            title: "Slow".into(),
+            first_view_urls: vec![format!("{base}/slow.ts")],
+            second_view_urls: vec![],
+            first_durations: vec![4.0],
+            second_durations: vec![],
+            id: 1,
+            institute_id: 1,
+            subject_id: 1,
+            session_id: 1,
+            seq_no: 1,
+            has_multiple_views: false,
+        };
+        let stream = PlaybackStream::start(
+            &client,
+            playlist,
+            StreamOptions {
+                views: View::Left,
+                audio_mode: AudioStreamMode::Passthrough,
+                prefetch_ahead: 0,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let state = Arc::clone(&stream.state);
+        let first = tokio::time::timeout(
+            Duration::from_millis(50),
+            state.fetch_segment(StreamView::Left, 0),
+        )
+        .await;
+        assert!(
+            first.is_err(),
+            "first request should be cancelled mid-fetch"
+        );
+
+        match state.fetch_segment(StreamView::Left, 0).await {
+            SegmentFetchOutcome::Ok(bytes) => assert_eq!(bytes.as_ref(), plain.as_slice()),
+            SegmentFetchOutcome::Err(code, msg) => panic!("segment poisoned: {code} {msg}"),
+        }
+
+        stream.shutdown().await;
+        assert!(state.cache.lock().await.entries.is_empty());
+        assert!(matches!(
+            state.fetch_segment(StreamView::Left, 0).await,
+            SegmentFetchOutcome::Err(StatusCode::SERVICE_UNAVAILABLE, _)
+        ));
+        origin.abort();
     }
 }
