@@ -8,11 +8,7 @@ repos:
     rev: v4.6.0
     hooks:
       - id: check-added-large-files
-        args: ['--maxkb=500']
-        description: Prevent giant files from being committed
-      - id: check-file-size
-        args: ['--maxkb=500']
-        description: Check for files over 500KB
+        args: ['--maxkb=500', '--enforce-all']
       - id: trailing-whitespace
         description: Trim trailing whitespace
       - id: end-of-file-fixer
@@ -51,10 +47,7 @@ repos:
     rev: v8.21.2
     hooks:
       - id: gitleaks
-        name: Detect secrets in code
-        description: Detect secrets with gitleaks
-        entry: gitleaks detect --config-path=.gitleaks.toml --redact -v
-        language_version: default
+        args: ['--config=.gitleaks.toml']
 
 # CI configuration
 ci:
