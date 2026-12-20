@@ -3,15 +3,15 @@ module github.com/rabesss/impartus-cli
 go 1.26.12
 
 require (
-	github.com/charmbracelet/x/ansi v0.12.0
+	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/creack/pty v1.1.24
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/mux v1.8.1
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
-	github.com/vbauerster/mpb/v8 v8.16.3
+	github.com/vbauerster/mpb/v8 v8.17.0
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/sys v0.50.0
-	golang.org/x/term v0.48.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
 	golang.org/x/time v0.16.0
 	modernc.org/sqlite v1.64.0
 )
