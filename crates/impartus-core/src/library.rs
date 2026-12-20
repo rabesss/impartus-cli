@@ -13,10 +13,10 @@ use std::time::Duration;
 use uuid::{Uuid, Version};
 
 use crate::artifact::{
-    BuildInput, FileSpec, Identity, Manifest, ManifestLecture, ManifestSelection, Producer,
-    hash_regular_file, is_allowed_container, is_valid_sha256_hex, normalize_absolute_file_path,
-    normalize_container, open_completed_file, stream_sha256, validate_stable_file,
-    verify_container_signature,
+    BuildInput, FileSpec, Identity, Manifest, ManifestFile, ManifestLecture, ManifestSelection,
+    Producer, SCHEMA_VERSION_V1, hash_regular_file, is_allowed_container, is_valid_sha256_hex,
+    normalize_absolute_file_path, normalize_container, open_completed_file, stream_sha256,
+    validate_stable_file, verify_container_signature,
 };
 use crate::error::{Error, Result};
 use crate::events::scrub_text;
@@ -51,6 +51,23 @@ pub struct PlaybackState {
     pub duration_seconds: f64,
     pub completed: bool,
     pub last_played_at: String,
+}
+
+/// Go's library JSON distinguishes the latest manifest from all recorded paths.
+#[derive(Debug, Serialize)]
+pub struct ArtifactRecord {
+    pub manifest: Manifest,
+    pub files: Vec<ArtifactFile>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactFile {
+    #[serde(flatten)]
+    pub file: ManifestFile,
+    pub present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_verified_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -584,6 +601,63 @@ impl Library {
             out.insert(state.artifact_id.clone(), state);
         }
         Ok(out)
+    }
+
+    pub fn list_artifacts(&self) -> Result<Vec<ArtifactRecord>> {
+        self.artifact_records(None)
+    }
+
+    pub fn get_artifact(&self, artifact_id: &str) -> Result<Option<ArtifactRecord>> {
+        Ok(self.artifact_records(Some(artifact_id))?.pop())
+    }
+
+    fn artifact_records(&self, id: Option<&str>) -> Result<Vec<ArtifactRecord>> {
+        let mut artifacts = self.conn.prepare(if id.is_some() {
+            "SELECT artifact_id, manifest_json FROM artifacts WHERE artifact_id = ?1"
+        } else {
+            "SELECT artifact_id, manifest_json FROM artifacts ORDER BY produced_at DESC, artifact_id ASC"
+        })?;
+        let mut paths = self.conn.prepare(
+            "SELECT path, role, view, container, bytes, sha256, present, last_verified_at
+             FROM artifact_files WHERE artifact_id = ?1 ORDER BY path ASC",
+        )?;
+        let mut records = Vec::new();
+        let mut rows = artifacts.query(rusqlite::params_from_iter(id))?;
+        while let Some(row) = rows.next()? {
+            let artifact_id: String = row.get(0)?;
+            let manifest: Manifest = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            if manifest.schema_version != SCHEMA_VERSION_V1
+                || manifest.artifact_id != artifact_id
+                || manifest.identity()?.artifact_id()? != artifact_id
+            {
+                return Err(Error::InvalidConfig(
+                    "inconsistent stored manifest identity".into(),
+                ));
+            }
+
+            let mut files = Vec::new();
+            let mut file_rows = paths.query([&artifact_id])?;
+            while let Some(file) = file_rows.next()? {
+                files.push(ArtifactFile {
+                    file: ManifestFile {
+                        path: file.get(0)?,
+                        role: file.get(1)?,
+                        view: file.get(2)?,
+                        container: file.get(3)?,
+                        bytes: file.get(4)?,
+                        sha256: file.get(5)?,
+                    },
+                    present: file.get(6)?,
+                    last_verified_at: file
+                        .get::<_, Option<String>>(7)?
+                        .as_deref()
+                        .map(parse_utc)
+                        .transpose()?,
+                });
+            }
+            records.push(ArtifactRecord { manifest, files });
+        }
+        Ok(records)
     }
 
     /// Non-destructively verifies all materialized files for `artifact_id`, optionally

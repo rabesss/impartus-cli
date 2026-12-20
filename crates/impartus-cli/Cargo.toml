@@ -1,0 +1,29 @@
+[package]
+name = "impartus-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Thin, TUI-free Rust CLI and optional loopback REST server powered by impartus-core."
+
+[[bin]]
+name = "impartus"
+path = "src/main.rs"
+
+[features]
+default = []
+server = ["dep:axum"]
+
+[dependencies]
+axum = { version = "0.8", optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+clap = { version = "4", features = ["derive"] }
+impartus-core = { path = "../impartus-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "signal", "sync"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tempfile = "3"
