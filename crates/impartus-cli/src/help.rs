@@ -1,4 +1,4 @@
-//! Static, terminal-width-independent help payloads matching `internal/cli/cli_help.go`.
+//! Static, terminal-width-independent help payloads.
 
 use clap::CommandFactory;
 use serde::Serialize;
@@ -74,7 +74,7 @@ const ROOT_COMMANDS: &[CommandSummary] = &[
 pub fn root_capability() -> CapabilityPayload {
     CapabilityPayload {
         name: "impartus",
-        description: "Headless, TUI-free Impartus lecture downloader, library manager, and optional loopback API server.",
+        description: "Headless Impartus lecture downloader, library manager, and optional loopback API server.",
         default_mode: "cli",
         flags: ROOT_FLAGS,
         commands: ROOT_COMMANDS,

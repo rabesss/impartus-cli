@@ -83,6 +83,16 @@ class CurrentDocsTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotRegex(read(path), GO_SOURCE_REFERENCE)
 
+    def test_rust_sources_cite_no_go_sources(self):
+        sources = sorted(ROOT.glob("crates/**/*.rs")) + sorted(ROOT.glob("gui/impartus-gui/**/*.rs"))
+        sources += [ROOT / "crates/impartus-core/Cargo.toml", ROOT / "crates/impartus-cli/Cargo.toml"]
+        self.assertTrue(sources)
+        for path in sources:
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotRegex(text, GO_SOURCE_REFERENCE)
+                self.assertNotRegex(text, r"TUI-free|\bGo (?:CLI|binary|parity)\b|matching Go\b")
+
     def test_architecture_lists_the_rust_projects(self):
         architecture = read("docs/architecture.md")
         for path in ("crates/impartus-core", "crates/impartus-cli", "gui/impartus-gui"):

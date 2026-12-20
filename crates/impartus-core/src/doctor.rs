@@ -1,5 +1,5 @@
-//! Environment, permission, runtime, and SQLite library health checks matching
-//! `internal/cli/cli_doctor.go` without any CLI or stdout coupling.
+//! Environment, permission, runtime, and SQLite library health checks
+//! without any CLI or stdout coupling.
 
 use serde::{Deserialize, Serialize};
 use std::fs;

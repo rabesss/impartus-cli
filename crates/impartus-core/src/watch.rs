@@ -1,4 +1,4 @@
-//! Durable lecture polling watcher matching `internal/watch/watch.go`.
+//! Durable lecture polling watcher.
 //!
 //! Coordinates exclusive execution via `lockfile::LockFile`, recovers interrupted
 //! `running` jobs on startup, skips verified existing artifacts unless `--force`,
@@ -95,8 +95,7 @@ fn is_false(b: &bool) -> bool {
 ///
 /// Applies the watcher's bandwidth-efficient media selection
 /// (`audioOnly=true`, `skipNoAudio=true`, `quality/views/audioFormat` from `watch`)
-/// to the top-level downloader configuration before any job is planned, matching
-/// `Config.ApplyWatchMediaDefaults` in the Go CLI.
+/// to the top-level downloader configuration before any job is planned.
 pub async fn run_watch<W: Write + Send>(
     cfg: &Config,
     client: &ImpartusClient,
@@ -361,7 +360,7 @@ async fn run_watch_cycle_inner<W: Write + Send>(
                 });
             }
         };
-        // Chronological order (oldest first), matching Go watch.
+        // Chronological order, oldest first.
         lectures.reverse();
         result.listed += lectures.len();
 

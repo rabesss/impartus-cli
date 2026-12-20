@@ -1,4 +1,4 @@
-//! Thin, TUI-free Rust CLI library boundary powered by `impartus-core`.
+//! Rust CLI library boundary powered by `impartus-core`.
 
 pub mod help;
 pub mod json_envelope;
@@ -353,7 +353,7 @@ fn unique_institute_scope(institutes: &HashSet<i64>) -> Result<i64, String> {
 
 /// Validates the selected subject/session against positive upstream values,
 /// then fills omitted institute scope from the unambiguous selection or the
-/// matching course-catalog entry, matching Go `client.ResolveLectureScope`.
+/// matching course-catalog entry.
 async fn resolve_lecture_scope(
     client: &ImpartusClient,
     lectures: &mut [Lecture],
@@ -479,7 +479,7 @@ async fn run_with_event_stream<W: Write + Send>(
         return CliOutcome::err_stderr(2, render_root_human());
     }
 
-    // Explicit rejection of removed TUI mode (desktop GUI lives in separate anomalyco/rune crate).
+    // `tui` was removed; the desktop app is gui/impartus-gui.
     if args[0] == "tui" {
         let msg =
             "terminal UI (tui) has been removed; use CLI commands or the separate Rune desktop GUI";
@@ -1564,7 +1564,7 @@ enum PlaybackEnd {
     Fail(&'static str),
 }
 
-/// Classifies an mpv `end-file` event matching Go `playbackEndResult`: only
+/// Classifies an mpv `end-file` event: only
 /// eof/stop/quit are clean, redirect continues, and every other reason
 /// (including `error` and unknown peer-controlled reasons) is a failure.
 fn classify_playback_end(reason: Option<&str>, auth_error: Option<bool>) -> PlaybackEnd {

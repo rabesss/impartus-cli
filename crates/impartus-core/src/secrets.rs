@@ -1,6 +1,6 @@
 //! Type-safe secret handling and minimal URL credential scrubbing.
-//! Replaces ~2,600 lines of Go regex/string scrubbing by keeping credentials in
-//! `secrecy::SecretString` and scrubbing query parameters + userinfo on URLs.
+//! Credentials stay in `secrecy::SecretString`; URLs lose query parameters and
+//! userinfo.
 
 pub use secrecy::{ExposeSecret, SecretString};
 use url::Url;

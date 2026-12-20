@@ -1,4 +1,4 @@
-//! OS advisory lockfile support matching `internal/lockfile/lock_unix.go`.
+//! OS advisory lockfile support.
 //! Prevents concurrent download/watch workers from racing on the same artifact.
 
 use std::fs::{self, File};

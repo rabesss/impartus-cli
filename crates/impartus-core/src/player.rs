@@ -1,5 +1,4 @@
-//! Supervised `mpv` JSON IPC transport and client matching
-//! `internal/player/client.go`, `process.go`, and `transport_unix.go`.
+//! Supervised `mpv` JSON IPC transport and client.
 //! Enforces a 1 MiB IPC frame cap, allowlisted protocol errors, bounded event
 //! fan-out, loopback playback URL validation, and process-group teardown.
 
