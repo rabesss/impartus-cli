@@ -1,5 +1,73 @@
 # Changelog
 
+## [0.2.0](https://github.com/rabesss/impartus-cli/compare/impartus-cli-v0.1.34...impartus-cli-v0.2.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* the OpenTUI terminal workspace, the HTTP job API with WebSocket events, and Windows release archives are gone. `impartus serve` now exposes only read-only health, doctor and library routes on loopback.
+
+### Features
+
+* **cli:** accept --version and -v, and keep retry-sensitive tests deterministic ([20fa7f0](https://github.com/rabesss/impartus-cli/commit/20fa7f0c6e1c00a6a0c41af234c3142d2247e469))
+* **core:** honour retryBudget, rateLimit, apiRateLimit and enableJitter ([b06d731](https://github.com/rabesss/impartus-cli/commit/b06d73166d95a61acef6218e62b5ec32ac0fae94))
+* remove the Go CLI and ship the Rust workspace ([f9673d7](https://github.com/rabesss/impartus-cli/commit/f9673d76884f4507ded1def486bd8e37fde3caf6))
+* **rust:** add the TUI-free CLI and native Rune GUI on the shared core ([e0c78f2](https://github.com/rabesss/impartus-cli/commit/e0c78f27ed61f06551e336e2382101a7ab8f2492))
+* **rust:** isolate the headless streaming core ([a785890](https://github.com/rabesss/impartus-cli/commit/a785890ef7ab2e69fc8529a9f0c95e5e78980576))
+* **rust:** Rust CI and streaming core (migration 1/4) ([fb81902](https://github.com/rabesss/impartus-cli/commit/fb819024d3b5d9a005288fd932341b9617a3f0a8))
+* **rust:** TUI-free CLI and native Rune GUI (migration 2/4) ([bd9fd89](https://github.com/rabesss/impartus-cli/commit/bd9fd89dacd7cf764e53c681b304c79df4ac9fe3))
+
+
+### Bug Fixes
+
+* **ci:** download all security-report artifacts and enforce summary contract ([#349](https://github.com/rabesss/impartus-cli/issues/349)) ([e41b98d](https://github.com/rabesss/impartus-cli/commit/e41b98d37fe0307172cf5db7583802478096de74))
+* **ci:** enforce README and Makefile Go version sync with go.mod ([#347](https://github.com/rabesss/impartus-cli/issues/347)) ([84cb487](https://github.com/rabesss/impartus-cli/commit/84cb4871f9d417f78a1e95ed8bab41f369f15910))
+* **ci:** run race detector across all concurrent packages and enforce coverage ([#351](https://github.com/rabesss/impartus-cli/issues/351)) ([c6a1467](https://github.com/rabesss/impartus-cli/commit/c6a146732636133400f5c37add9130fb8eda4b7c))
+* **config:** share env var registry and enforce config contract ([#346](https://github.com/rabesss/impartus-cli/issues/346)) ([2523f37](https://github.com/rabesss/impartus-cli/commit/2523f37fabadd17fc2af2d44106a01850446482d))
+* **core:** close the security gaps in [#371](https://github.com/rabesss/impartus-cli/issues/371) (migration 3/4) ([4b7e267](https://github.com/rabesss/impartus-cli/commit/4b7e267c10c3c94244ead6d8338acceba655581e))
+* **core:** close the security gaps left open in [#371](https://github.com/rabesss/impartus-cli/issues/371) ([26e8564](https://github.com/rabesss/impartus-cli/commit/26e85648690abcb0f8f2ffdda8000b99c35a4d22))
+* **core:** constrain private scratch cleanup to verified Unix directories ([4a7ecf3](https://github.com/rabesss/impartus-cli/commit/4a7ecf3d2537ed6a26d28333893b267c6720e217))
+* **core:** drain ffmpeg pipes, close stream cache races and tighten private paths ([b0f717b](https://github.com/rabesss/impartus-cli/commit/b0f717b0c1c226a8f5b2b1388d2cdbb03b07ba25))
+* **core:** keep prose in scrubbed diagnostics and never authenticate after an unlisted hop ([b6cbf87](https://github.com/rabesss/impartus-cli/commit/b6cbf8789e5031a30049beee4b94652952490729))
+* **core:** verify local library records and validate diagnostic inputs ([3c61f71](https://github.com/rabesss/impartus-cli/commit/3c61f71f909c53a20b020f7e95ab61c115a77d40))
+* **deps:** bump Go to 1.26.12 and golang.org/x/net to 0.64.0 ([50a4e84](https://github.com/rabesss/impartus-cli/commit/50a4e8436c2de6e8e0f3d6ae89b44d4e763ee331))
+* **lint:** enforce nolint explanations and remove unjustified suppressions ([#348](https://github.com/rabesss/impartus-cli/issues/348)) ([abcb939](https://github.com/rabesss/impartus-cli/commit/abcb939b0f25725718409d4676a927e857b4179c))
+* spawn every child process without the login environment ([1bf3467](https://github.com/rabesss/impartus-cli/commit/1bf3467224b10929ea28854e3154fc9ebdb72caf))
+* verify digests before reusing downloads and keep watch jobs consistent ([ceff290](https://github.com/rabesss/impartus-cli/commit/ceff2902bab9d8088f4e41573d449579833812ce))
+
+
+### Refactoring
+
+* **security:** split secrets.go by concern and enforce 1000-line file cap ([#350](https://github.com/rabesss/impartus-cli/issues/350)) ([70240a0](https://github.com/rabesss/impartus-cli/commit/70240a0742c86b94cdce33320565e5f267fb519d))
+
+
+### Testing
+
+* avoid Debug on Library in the Windows fail-closed test ([5b01e3d](https://github.com/rabesss/impartus-cli/commit/5b01e3d288d58e5d61c8ea899c6bbc2a70d7f912))
+* **ci:** enforce Rust trigger, checkout, detector and immutable action contracts ([28d9655](https://github.com/rabesss/impartus-cli/commit/28d9655d7bb26c3a3523c2ba2241d971649f5886))
+* gate Unix-only CLI contracts and assert the library fails closed on Windows ([fe51f8c](https://github.com/rabesss/impartus-cli/commit/fe51f8ca37cb2436583ce57fe533e681f7d683f1))
+
+
+### Build System
+
+* **deps:** bump golang from `dc40a13` to `ea47ee4` ([#356](https://github.com/rabesss/impartus-cli/issues/356)) ([23e9349](https://github.com/rabesss/impartus-cli/commit/23e9349150f24b04bd85303b41fe7bbdc07398f6))
+* **gui:** record the core dependency added by [#384](https://github.com/rabesss/impartus-cli/issues/384) in the GUI lockfile ([749d659](https://github.com/rabesss/impartus-cli/commit/749d6597d988e28a7f161ccf57c5b8c1bfd55b79))
+
+
+### CI/CD
+
+* add path-filtered Rust fmt, clippy and test workflow ([1d5f045](https://github.com/rabesss/impartus-cli/commit/1d5f045a0b6000b728c0c1d25005dd8f35908601))
+* allow manual CI and Security runs on any branch ([91bcf37](https://github.com/rabesss/impartus-cli/commit/91bcf37ce96f9d9cdfdd85f8197d9e9fe39705e3))
+* **deps:** bump actions/upload-artifact from 7.0.1 to 7.0.2 ([#354](https://github.com/rabesss/impartus-cli/issues/354)) ([a2047dc](https://github.com/rabesss/impartus-cli/commit/a2047dc5cd425f2558e6fae3074caf5ed133a475))
+* **deps:** bump github/codeql-action/upload-sarif from 4.39.3 to 4.39.5 ([#353](https://github.com/rabesss/impartus-cli/issues/353)) ([4aea546](https://github.com/rabesss/impartus-cli/commit/4aea5461347baaa5191e10bc1e75091038cc895d))
+* **deps:** bump oras-project/setup-oras from 2.0.2 to 2.0.4 ([#355](https://github.com/rabesss/impartus-cli/issues/355)) ([5f78894](https://github.com/rabesss/impartus-cli/commit/5f788945f3eedde752b8669a7dd4b837175d4314))
+* drop checkout credentials and cover Rust config aliases ([968fabd](https://github.com/rabesss/impartus-cli/commit/968fabdb99daa49cf4ba8cbc64c7702dd756b0cc))
+* lint and test Rust optional features ([b5fd04e](https://github.com/rabesss/impartus-cli/commit/b5fd04e28e870d833c3ea3e2fcb1874c686fb866))
+* pin the toolchain for security tools and build the server everywhere ([03084cc](https://github.com/rabesss/impartus-cli/commit/03084cc4a69639fbde26d35e9dc0609671cc5fbb))
+* run droid review with a read-only contents token ([#344](https://github.com/rabesss/impartus-cli/issues/344)) ([f0db3f0](https://github.com/rabesss/impartus-cli/commit/f0db3f0d62ee1be677ebc74ee7401d3e5d378b6c))
+* **rust:** export RUSTUP_TOOLCHAIN so a checked-in toolchain file cannot override the pin ([0b83775](https://github.com/rabesss/impartus-cli/commit/0b837756681faa21d378e8af491f04e5f422944b))
+* scope the Windows job to compiling everything and the Windows-relevant suites ([b8a5bdf](https://github.com/rabesss/impartus-cli/commit/b8a5bdfb0ea38a4931e5f82c01cb6f036561f80d))
+
 ## [0.1.34](https://github.com/rabesss/impartus-cli/compare/impartus-cli-v0.1.33...impartus-cli-v0.1.34) (2026-11-30)
 
 
