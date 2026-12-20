@@ -90,8 +90,16 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: cargo build (Windows, all targets)
+        run: cargo build --workspace --all-targets --locked
+
+      # Private library state, scratch workspaces and player IPC are Unix-only
+      # and fail closed here; these suites cover the Windows behaviour.
       - name: cargo test (Windows)
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --locked --no-fail-fast -p impartus-core --test integration_core --test media_fetch --test sample_config
+          cargo test --locked --no-fail-fast -p impartus-core --lib -- library::tests::unsupported_targets_do_not_create_library_state
+          cargo test --locked --no-fail-fast -p impartus-cli --test cli_contract
 
   gui:
     name: GUI

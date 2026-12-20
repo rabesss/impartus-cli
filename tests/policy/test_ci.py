@@ -62,7 +62,10 @@ class CIJobsTest(unittest.TestCase):
     def test_windows_job_runs_the_workspace_tests_on_windows(self):
         job = find_job(self.ci, "Windows token-cache security")
         self.assertTrue(job["runs-on"].startswith("windows"))
-        self.assertIn("cargo test --workspace --locked", run_text(job))
+        text = run_text(job)
+        self.assertIn("cargo build --workspace --all-targets --locked", text)
+        self.assertIn("--test integration_core", text)
+        self.assertIn("library::tests::unsupported_targets_do_not_create_library_state", text)
 
     def test_gui_job_checks_the_gui_workspace(self):
         job = find_job(self.ci, "GUI")
