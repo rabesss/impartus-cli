@@ -145,7 +145,7 @@ pub fn view(s: &AppState, _: &mut Cx<AppState>) -> El {
         .gap(16.0)
         .child(text("Impartus").font(type_::TITLE).color(t.text))
         .child(
-            text(&format!("Quality: {}", s.selected_quality.as_str()))
+            text(format!("Quality: {}", s.selected_quality.as_str()))
                 .font(type_::BODY)
                 .color(t.text),
         )
@@ -183,12 +183,9 @@ pub fn view(s: &AppState, _: &mut Cx<AppState>) -> El {
     let mut lecture_pane = col().key("lecture-list").gap(8.0);
     if let Some(course) = s.active_course() {
         lecture_pane = lecture_pane.child(
-            text(&format!(
-                "{} — {}",
-                course.subject_name, course.session_name
-            ))
-            .font(type_::TITLE)
-            .color(t.text),
+            text(format!("{} — {}", course.subject_name, course.session_name))
+                .font(type_::TITLE)
+                .color(t.text),
         );
         let scope = (course.subject_id, course.session_id);
         if let Some(lectures) = s.lectures_by_scope.get(&scope) {
