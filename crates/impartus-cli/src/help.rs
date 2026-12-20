@@ -45,20 +45,8 @@ const ROOT_COMMANDS: &[CommandSummary] = &[
         usage: "impartus lectures -s <subject> -S <session> [--json]",
     },
     CommandSummary {
-        name: "download",
-        usage: "impartus download -s <subject> -S <session> [flags] [--json]",
-    },
-    CommandSummary {
-        name: "watch",
-        usage: "impartus watch -s <subject> -S <session> [--interval <dur>] [--json]",
-    },
-    CommandSummary {
-        name: "play",
-        usage: "impartus play -s <subject> -S <session> [-l <lecture>] [--json]",
-    },
-    CommandSummary {
         name: "doctor",
-        usage: "impartus doctor [--json]",
+        usage: "impartus doctor [flags] [--json]",
     },
     CommandSummary {
         name: "library",
@@ -66,32 +54,19 @@ const ROOT_COMMANDS: &[CommandSummary] = &[
     },
     CommandSummary {
         name: "serve",
-        usage: "impartus serve [--port <1-65535>] [--json]",
+        usage: "impartus serve [--port <1-65535>] [--library-path <path>] [--json]",
     },
 ];
 
 pub fn root_capability() -> CapabilityPayload {
     CapabilityPayload {
         name: "impartus",
-        description: "Headless, TUI-free Impartus lecture downloader, library manager, and optional loopback API server.",
+        description: "List Impartus courses and lectures, inspect the local library, or run the optional loopback API server.",
         default_mode: "cli",
         flags: ROOT_FLAGS,
         commands: ROOT_COMMANDS,
     }
 }
-
-const DOWNLOAD_FLAGS: &[&str] = &[
-    "-s, --subject <id>",
-    "-S, --session <id>",
-    "--ttid <id>",
-    "--start <n>",
-    "--end <n>",
-    "--quality <720|540|480|360|highest|lowest>",
-    "--views <left|right|both>",
-    "--audio-only",
-    "--format <mp3|m4a|aac|opus>",
-    "-o, --output <dir>",
-];
 
 pub fn command_help(name: &str) -> Option<CommandHelpPayload> {
     match name {
@@ -113,29 +88,17 @@ pub fn command_help(name: &str) -> Option<CommandHelpPayload> {
             usage: &["impartus lectures -s <subject> -S <session> [--json]"],
             flags: None,
         }),
-        "download" => Some(CommandHelpPayload {
-            command: "download",
-            description: "Download lectures with strict media origin enforcement and AES-CBC decryption.",
-            usage: &["impartus download -s <subject> -S <session> [flags] [--json]"],
-            flags: Some(DOWNLOAD_FLAGS),
-        }),
-        "watch" => Some(CommandHelpPayload {
-            command: "watch",
-            description: "Continuously monitor a course for new lectures using durable library jobs.",
-            usage: &["impartus watch -s <subject> -S <session> [--interval <dur>] [--json]"],
-            flags: None,
-        }),
-        "play" => Some(CommandHelpPayload {
-            command: "play",
-            description: "Stream a lecture through supervised mpv JSON IPC.",
-            usage: &["impartus play -s <subject> -S <session> [-l <lecture>] [--json]"],
-            flags: None,
-        }),
         "doctor" => Some(CommandHelpPayload {
             command: "doctor",
             description: "Verify mpv, ffmpeg, config/token permissions, state dir, IPC runtime, and SQLite WAL library.",
-            usage: &["impartus doctor [--json]"],
-            flags: None,
+            usage: &["impartus doctor [flags] [--json]"],
+            flags: Some(&[
+                "--config-path <path>",
+                "--token-path <path>",
+                "--state-dir <dir>",
+                "--library-path <path>",
+                "--legacy-mpv-mode",
+            ]),
         }),
         "library" => Some(CommandHelpPayload {
             command: "library",
@@ -143,19 +106,19 @@ pub fn command_help(name: &str) -> Option<CommandHelpPayload> {
             usage: &[
                 "impartus library list [--json]",
                 "impartus library show <artifact-id> [--json]",
-                "impartus library verify [--hash] [--container] [artifact-id] [--json]",
+                "impartus library verify [--hash] [--container] [--latest] [artifact-id] [--json]",
             ],
             flags: None,
         }),
         "library.list" => Some(CommandHelpPayload {
             command: "library.list",
-            description: "List recorded artifact IDs in the local SQLite library.",
+            description: "List local artifact IDs or, in JSON mode, full records and file history.",
             usage: &["impartus library list [--library-path <path>] [--json]"],
             flags: None,
         }),
         "library.show" => Some(CommandHelpPayload {
             command: "library.show",
-            description: "Display the recorded manifest for a specific artifact ID.",
+            description: "Show an artifact or, in JSON mode, its manifest and file history.",
             usage: &["impartus library show <artifact-id> [--library-path <path>] [--json]"],
             flags: None,
         }),
@@ -163,14 +126,14 @@ pub fn command_help(name: &str) -> Option<CommandHelpPayload> {
             command: "library.verify",
             description: "Verify materialized files on disk (with optional --hash backfill/recheck and --container signature check).",
             usage: &[
-                "impartus library verify [--hash] [--container] [artifact-id] [--library-path <path>] [--json]",
+                "impartus library verify [--hash] [--container] [--latest] [artifact-id] [--library-path <path>] [--json]",
             ],
             flags: None,
         }),
         "serve" => Some(CommandHelpPayload {
             command: "serve",
             description: "Run the optional loopback REST API server (requires --features server for live serving).",
-            usage: &["impartus serve [--port <1-65535>] [--json]"],
+            usage: &["impartus serve [--port <1-65535>] [--library-path <path>] [--json]"],
             flags: None,
         }),
         _ => None,
@@ -236,7 +199,7 @@ pub fn resolve_help(args: &[String]) -> HelpResolution {
             has_help = true;
             break;
         }
-        if flag_takes_value(tok) && i + 1 < args.len() {
+        if flag_takes_value(&args[..i], tok) && i + 1 < args.len() {
             i += 2;
             continue;
         }

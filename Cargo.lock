@@ -794,6 +794,7 @@ dependencies = [
  "clap",
  "impartus-core",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

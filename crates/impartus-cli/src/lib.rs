@@ -8,6 +8,7 @@ pub mod server;
 use clap::{Parser, Subcommand};
 use impartus_core::Config;
 use impartus_core::client::ImpartusClient;
+use impartus_core::config::{DEFAULT_CONFIG_PATH, DEFAULT_TOKEN_CACHE_PATH};
 use impartus_core::doctor::{DoctorOptions, run_doctor};
 use impartus_core::events::scrub_text;
 use impartus_core::library::{Library, VerifyOptions};
@@ -135,16 +136,50 @@ fn default_state_dir() -> PathBuf {
     PathBuf::from(".impartus-state")
 }
 
-fn default_config_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.trim().is_empty() {
-            return PathBuf::from(xdg).join("impartus");
+fn doctor_options(
+    config_path: Option<PathBuf>,
+    token_path: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
+    library_path: Option<PathBuf>,
+    legacy_mpv_mode: bool,
+) -> DoctorOptions {
+    let config_path = config_path.unwrap_or_else(|| DEFAULT_CONFIG_PATH.into());
+    let token_path = token_path.unwrap_or_else(|| {
+        if let Ok(path) = std::env::var("IMPARTUS_TOKEN_CACHE") {
+            return if path.trim().is_empty() {
+                DEFAULT_TOKEN_CACHE_PATH.into()
+            } else {
+                path.into()
+            };
         }
+        // A missing config uses defaults. An unreadable or rejected config cannot
+        // tell us which cache to inspect, so don't report an unrelated cache as OK.
+        match std::fs::symlink_metadata(&config_path) {
+            Ok(meta) if meta.is_file() => Config::load(Some(&config_path))
+                .map(|cfg| cfg.token_cache_path)
+                .unwrap_or_default(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                DEFAULT_TOKEN_CACHE_PATH.into()
+            }
+            _ => PathBuf::new(),
+        }
+    });
+    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    DoctorOptions {
+        config_path,
+        token_path,
+        library_path: library_path.unwrap_or_else(|| state_dir.join("library.db")),
+        state_dir,
+        runtime_base: None,
+        legacy_mpv_mode,
     }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".config/impartus");
-    }
-    PathBuf::from(".impartus-config")
+}
+
+async fn authenticated_client() -> impartus_core::Result<ImpartusClient> {
+    let cfg = Config::load(None)?;
+    let client = ImpartusClient::from_config(&cfg)?;
+    client.login(&cfg).await?;
+    Ok(client)
 }
 
 fn emit_json<T: Serialize>(env: &JsonEnvelope<T>) -> String {
@@ -239,11 +274,7 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
         }
 
         Commands::Courses => {
-            let cfg = match Config::load(None) {
-                Ok(c) => c,
-                Err(e) => return format_err("courses", json_mode, 1, &e.to_string()),
-            };
-            let client = match ImpartusClient::from_config(&cfg) {
+            let client = match authenticated_client().await {
                 Ok(c) => c,
                 Err(e) => return format_err("courses", json_mode, 1, &e.to_string()),
             };
@@ -268,11 +299,7 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
         }
 
         Commands::Lectures { subject, session } => {
-            let cfg = match Config::load(None) {
-                Ok(c) => c,
-                Err(e) => return format_err("lectures", json_mode, 1, &e.to_string()),
-            };
-            let client = match ImpartusClient::from_config(&cfg) {
+            let client = match authenticated_client().await {
                 Ok(c) => c,
                 Err(e) => return format_err("lectures", json_mode, 1, &e.to_string()),
             };
@@ -300,16 +327,13 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
             library_path,
             legacy_mpv_mode,
         } => {
-            let cfg_dir = default_config_dir();
-            let st_dir = state_dir.unwrap_or_else(default_state_dir);
-            let opts = DoctorOptions {
-                config_path: config_path.unwrap_or_else(|| cfg_dir.join("config.json")),
-                token_path: token_path.unwrap_or_else(|| cfg_dir.join("token")),
-                library_path: library_path.unwrap_or_else(|| st_dir.join("library.db")),
-                state_dir: st_dir,
-                runtime_base: None,
+            let opts = doctor_options(
+                config_path,
+                token_path,
+                state_dir,
+                library_path,
                 legacy_mpv_mode,
-            };
+            );
             let report = run_doctor(&opts);
             if json_mode {
                 if report.ok {
@@ -339,21 +363,21 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
         Commands::Library { action } => match action {
             LibraryAction::List { library_path } => {
                 let db = library_path.unwrap_or_else(|| default_state_dir().join("library.db"));
-                match Library::open(&db).and_then(|lib| lib.list_artifact_ids()) {
-                    Ok(ids) => {
-                        if json_mode {
-                            let env =
-                                JsonEnvelope::success("library.list", json!({ "artifacts": ids }));
-                            CliOutcome::ok_stdout(emit_json(&env))
-                        } else {
-                            let mut out = String::new();
-                            for id in ids {
-                                out.push_str(&id);
-                                out.push('\n');
-                            }
-                            CliOutcome::ok_stdout(out)
+                let result = Library::open(&db).and_then(|lib| {
+                    if json_mode {
+                        let records = lib.list_artifacts()?;
+                        Ok(emit_json(&JsonEnvelope::success("library.list", records)))
+                    } else {
+                        let mut out = String::new();
+                        for id in lib.list_artifact_ids()? {
+                            out.push_str(&id);
+                            out.push('\n');
                         }
+                        Ok(out)
                     }
+                });
+                match result {
+                    Ok(out) => CliOutcome::ok_stdout(out),
                     Err(e) => format_err("library.list", json_mode, 1, &e.to_string()),
                 }
             }
@@ -362,17 +386,17 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
                 library_path,
             } => {
                 let db = library_path.unwrap_or_else(|| default_state_dir().join("library.db"));
-                match Library::open(&db).and_then(|lib| lib.get_manifest(&artifact_id)) {
-                    Ok(Some(manifest)) => {
+                match Library::open(&db).and_then(|lib| lib.get_artifact(&artifact_id)) {
+                    Ok(Some(record)) => {
                         if json_mode {
-                            let env = JsonEnvelope::success("library.show", manifest);
+                            let env = JsonEnvelope::success("library.show", record);
                             CliOutcome::ok_stdout(emit_json(&env))
                         } else {
                             CliOutcome::ok_stdout(format!(
                                 "{} — {} ({} file(s))\n",
-                                manifest.artifact_id,
-                                manifest.lecture.topic,
-                                manifest.files.len()
+                                record.manifest.artifact_id,
+                                record.manifest.lecture.topic,
+                                record.files.len()
                             ))
                         }
                     }
@@ -407,15 +431,12 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
                         let all_ok = results.iter().all(|v| v.ok);
                         if json_mode {
                             if all_ok {
-                                let env = JsonEnvelope::success(
-                                    "library.verify",
-                                    json!({ "ok": true, "results": results }),
-                                );
+                                let env = JsonEnvelope::success("library.verify", results);
                                 CliOutcome::ok_stdout(emit_json(&env))
                             } else {
                                 let env = JsonEnvelope::error_with_data(
                                     "library.verify",
-                                    json!({ "ok": false, "results": results }),
+                                    results,
                                     "one or more artifacts failed verification",
                                 );
                                 CliOutcome::err_stderr(1, emit_json(&env))
@@ -460,19 +481,10 @@ pub async fn run(raw_args: &[String]) -> CliOutcome {
 
             #[cfg(feature = "server")]
             {
-                let cfg_dir = default_config_dir();
-                let st_dir = default_state_dir();
-                let db = library_path.unwrap_or_else(|| st_dir.join("library.db"));
+                let doctor_opts = doctor_options(None, None, None, library_path, false);
                 let state = std::sync::Arc::new(crate::server::ServerState {
-                    library_path: db.clone(),
-                    doctor_opts: DoctorOptions {
-                        config_path: cfg_dir.join("config.json"),
-                        token_path: cfg_dir.join("token"),
-                        state_dir: st_dir,
-                        library_path: db,
-                        runtime_base: None,
-                        legacy_mpv_mode: false,
-                    },
+                    library_path: doctor_opts.library_path.clone(),
+                    doctor_opts,
                 });
                 match crate::server::serve_loopback(port, state).await {
                     Ok(()) => CliOutcome::ok_stdout(String::new()),
@@ -500,5 +512,30 @@ fn format_err(command: &str, json_mode: bool, exit_code: i32, msg: &str) -> CliO
         CliOutcome::err_stderr(exit_code, emit_json(&env))
     } else {
         CliOutcome::err_stderr(exit_code, format!("error: {}\n", scrub_text(msg)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn root_and_command_help_match_the_parser() {
+        let cli = Cli::command();
+        let cap = root_capability();
+        let human = render_root_human();
+        let names: Vec<_> = cap.commands.iter().map(|item| item.name).collect();
+        let parsed: Vec<_> = cli.get_subcommands().map(|cmd| cmd.get_name()).collect();
+        assert_eq!(names, parsed);
+        for item in cap.commands {
+            assert!(human.contains(item.usage));
+            assert!(help::command_help(item.name).is_some());
+            let command = cli.find_subcommand(item.name).unwrap();
+            for sub in command.get_subcommands() {
+                let topic = format!("{}.{}", item.name, sub.get_name());
+                assert!(help::command_help(&topic).is_some());
+            }
+        }
     }
 }

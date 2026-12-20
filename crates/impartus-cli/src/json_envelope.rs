@@ -79,31 +79,23 @@ impl JsonEnvelope<Value> {
     }
 }
 
-/// Returns `true` if `flag` consumes the next argument token (matching `cli_json.go`).
-pub fn flag_takes_value(flag: &str) -> bool {
-    matches!(
-        flag,
-        "-s" | "--subject"
-            | "-S"
-            | "--session"
-            | "--ttid"
-            | "--start"
-            | "--end"
-            | "--quality"
-            | "--views"
-            | "--format"
-            | "-o"
-            | "--output"
-            | "-l"
-            | "--lecture"
-            | "--mpv-mode"
-            | "--interval"
-            | "--port"
-            | "--library-path"
-            | "--config-path"
-            | "--token-path"
-            | "--state-dir"
-    )
+/// A flag unknown to the selected command must not swallow a later global flag.
+pub(crate) fn flag_takes_value(prefix: &[String], flag: &str) -> bool {
+    match prefix.first().map(String::as_str) {
+        Some("lectures") => matches!(flag, "-s" | "--subject" | "-S" | "--session"),
+        Some("doctor") => matches!(
+            flag,
+            "--library-path" | "--config-path" | "--token-path" | "--state-dir"
+        ),
+        Some("serve") => matches!(flag, "--port" | "--library-path"),
+        Some("library") => {
+            matches!(
+                prefix.get(1).map(String::as_str),
+                Some("list" | "show" | "verify")
+            ) && flag == "--library-path"
+        }
+        _ => false,
+    }
 }
 
 /// Extracts `--json` anywhere before `--` while preserving value arguments for
@@ -123,8 +115,9 @@ pub fn strip_global_json_flag(args: &[String]) -> (Vec<String>, bool) {
             i += 1;
             continue;
         }
+        let consumes_next = flag_takes_value(&out, arg);
         out.push(arg.clone());
-        if flag_takes_value(arg) && i + 1 < args.len() {
+        if consumes_next && i + 1 < args.len() {
             out.push(args[i + 1].clone());
             i += 2;
             continue;
