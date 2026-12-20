@@ -327,13 +327,13 @@ pub(crate) fn validate_stable_file(path: &Path, file: &File, initial: &fs::Metad
             path.display()
         )));
     }
-    if let (Ok(m0), Ok(m1), Ok(m2)) = (initial.modified(), cur_fd.modified(), cur_path.modified()) {
-        if m0 != m1 || m0 != m2 {
-            return Err(Error::FileUnstable(format!(
-                "file mtime changed at {}",
-                path.display()
-            )));
-        }
+    if let (Ok(m0), Ok(m1), Ok(m2)) = (initial.modified(), cur_fd.modified(), cur_path.modified())
+        && (m0 != m1 || m0 != m2)
+    {
+        return Err(Error::FileUnstable(format!(
+            "file mtime changed at {}",
+            path.display()
+        )));
     }
     Ok(())
 }

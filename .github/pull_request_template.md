@@ -14,7 +14,7 @@
 **Examples:**
 - `feat(cli): add interactive download prompt`
 - `fix(api): resolve race condition in job store`
-- `chore(deps): bump gorilla/websocket to v1.5.3`
+- `chore(deps): bump tokio to 1.48.1`
 - `docs: update API reference for new endpoint`
 
 ## Description
@@ -42,15 +42,14 @@
 **Unit Tests:**
 - [ ] Added new tests
 - [ ] Updated existing tests
-- [ ] All tests pass locally (`go test ./...`)
+- [ ] All tests pass locally (`make test`, plus `make test-gui` for GUI changes)
 
 **Manual Testing:**
 <!-- Describe what you tested manually -->
 ```bash
 # Commands you ran to test:
-go test ./...
-go build ./...
-./impartus version
+make lint test
+cargo run --locked -p impartus-cli -- version
 ```
 
 **Test Coverage:**
@@ -60,8 +59,8 @@ go build ./...
 
 ## Code Quality Checklist
 <!-- Mark completed items with an 'x' -->
-- [ ] Code follows the project's naming conventions (PascalCase/camelCase)
-- [ ] No new linting errors (`golangci-lint run` passes)
+- [ ] Code follows Rust naming conventions (snake_case items, CamelCase types)
+- [ ] No new lint errors (`make lint` passes)
 - [ ] No hardcoded secrets or credentials
 - [ ] Complex logic is documented with comments
 - [ ] Error messages are clear and actionable

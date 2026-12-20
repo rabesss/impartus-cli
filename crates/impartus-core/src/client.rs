@@ -94,11 +94,10 @@ impl ImpartusClient {
         if let Ok(Some(cached)) = tokio::task::spawn_blocking(move || read_token_cache(&cache_path))
             .await
             .map_err(|e| Error::Http(e.to_string()))?
+            && self.validate_token(&cached).await.unwrap_or(false)
         {
-            if self.validate_token(&cached).await.unwrap_or(false) {
-                *self.token.write().await = Some(cached);
-                return Ok(true);
-            }
+            *self.token.write().await = Some(cached);
+            return Ok(true);
         }
         Ok(false)
     }
@@ -608,10 +607,10 @@ pub fn select_stream_by_quality(
     if let Some(found) = streams.iter().find(|s| s.quality == target_str) {
         return Ok(found);
     }
-    if target == Quality::P450 {
-        if let Some(found) = streams.iter().find(|s| s.quality == "480") {
-            return Ok(found);
-        }
+    if target == Quality::P450
+        && let Some(found) = streams.iter().find(|s| s.quality == "480")
+    {
+        return Ok(found);
     }
     if audio_only {
         return Ok(&streams[0]);
@@ -901,33 +900,24 @@ fn read_token_cache(path: &Path) -> Result<Option<SecretString>> {
     }
     #[cfg(not(unix))]
     {
-        let meta = match fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(_) => return Ok(None),
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Ok(None);
-        }
-        let raw = match fs::read_to_string(path) {
-            Ok(r) => r,
-            Err(_) => return Ok(None),
-        };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(SecretString::from(trimmed.to_string())))
-        }
+        let _ = path;
+        Ok(None)
     }
 }
 
 fn write_token_cache(path: &Path, token: &SecretString) -> Result<()> {
-    if let Ok(existing) = fs::symlink_metadata(path) {
-        if existing.file_type().is_symlink() || !existing.is_file() {
-            return Err(Error::InvalidConfig(
-                "refusing to write token cache over symlink or non-regular file".into(),
-            ));
-        }
+    if cfg!(not(unix)) {
+        // Without an owner-only DACL the cache would be readable by other
+        // local accounts, so non-Unix builds keep the session in memory only.
+        let _ = (path, token);
+        return Ok(());
+    }
+    if let Ok(existing) = fs::symlink_metadata(path)
+        && (existing.file_type().is_symlink() || !existing.is_file())
+    {
+        return Err(Error::InvalidConfig(
+            "refusing to write token cache over symlink or non-regular file".into(),
+        ));
     }
     let parent = path
         .parent()
@@ -957,10 +947,6 @@ fn write_token_cache(path: &Path, token: &SecretString) -> Result<()> {
                     "failed to enforce 0600 permissions on token cache".into(),
                 ));
             }
-        }
-        #[cfg(not(unix))]
-        {
-            fs::write(&tmp, token.expose_secret().as_bytes())?;
         }
         fs::rename(&tmp, path)?;
         Ok(())

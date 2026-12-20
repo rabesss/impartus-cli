@@ -28,9 +28,9 @@ including strings inside an array or object such as an HTTP header map. Numbers
 and booleans are kept. The scrub is conservative: free text that looks like a
 credential assignment can be partly redacted, a string longer than 64 KiB is
 replaced with `REDACTED`, and two keys can scrub to the same text. This does not
-modify caller-owned data or change non-string JSON values. `details` follows
-Go's `encoding/json` serialization rules, including custom marshalers;
-unsupported or cyclic values fail without writing a partial record.
+modify caller-owned data or change non-string JSON values. `details` is
+serialized with `serde_json`; a value that fails to serialize is not written as
+a partial record.
 
 ## Event order
 

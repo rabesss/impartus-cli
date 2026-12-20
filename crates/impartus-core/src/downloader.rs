@@ -1060,7 +1060,7 @@ impl Default for DownloadLectureOptions<'_> {
             ffmpeg_bin: None,
             producer: Producer {
                 name: "impartus-cli".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
+                version: crate::VERSION.into(),
             },
             produced_at: None,
             events: None,

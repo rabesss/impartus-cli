@@ -1559,15 +1559,15 @@ fn verify_single_file(row: &StoredFileRow, opts: VerifyOptions) -> FileVerificat
         return fv;
     }
 
-    if opts.container {
-        if let Err(e) = verify_container_signature(&mut file, path, &row.container) {
-            fv.status = match e {
-                Error::ContainerMismatch { .. } => FileStatus::ContainerMismatch,
-                _ => FileStatus::Unreadable,
-            };
-            fv.error = e.to_string();
-            return fv;
-        }
+    if opts.container
+        && let Err(e) = verify_container_signature(&mut file, path, &row.container)
+    {
+        fv.status = match e {
+            Error::ContainerMismatch { .. } => FileStatus::ContainerMismatch,
+            _ => FileStatus::Unreadable,
+        };
+        fv.error = e.to_string();
+        return fv;
     }
 
     if opts.hash {

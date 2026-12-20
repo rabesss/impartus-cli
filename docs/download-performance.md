@@ -69,10 +69,9 @@ raising per-lecture worker counts.
 5. Never commit `config.json`; it contains credentials.
 
 Repeated chunk retries or an HTTP status such as `516` shows that requests are
-failing, but does not by itself prove an upstream timeout. Explicit Go timeout
-diagnostics include `context deadline exceeded`, `dial tcp ...: i/o timeout`,
-`net/http: TLS handshake timeout`, and `net/http: request canceled
-(Client.Timeout exceeded while awaiting headers)`. For transient failures, wait
+failing, but does not by itself prove an upstream timeout. Explicit timeout
+diagnostics name the timeout, for example `operation timed out` or
+`error sending request ... timed out`. For transient failures, wait
 and retry with the balanced profile. More local workers cannot make an
 unavailable upstream server faster and can make failures more frequent.
 

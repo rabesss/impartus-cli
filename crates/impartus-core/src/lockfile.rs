@@ -58,13 +58,13 @@ impl LockFile {
             }
         }
 
-        if let Ok(meta) = fs::symlink_metadata(&abs) {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(Error::InvalidConfig(format!(
-                    "lockfile path must not be a symlink or non-regular file: {}",
-                    abs.display()
-                )));
-            }
+        if let Ok(meta) = fs::symlink_metadata(&abs)
+            && (meta.file_type().is_symlink() || !meta.is_file())
+        {
+            return Err(Error::InvalidConfig(format!(
+                "lockfile path must not be a symlink or non-regular file: {}",
+                abs.display()
+            )));
         }
 
         #[cfg(unix)]

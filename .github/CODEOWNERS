@@ -4,17 +4,17 @@
 # Default owners for everything in the repo
 * @rabesss
 
-# Go source code
-*.go @rabesss
+# Rust source code
+*.rs @rabesss
 
 # Configuration files
 /config.json @rabesss
 /sample.config.json @rabesss
-/.golangci.yml @rabesss
+/deny.toml @rabesss
 /.pre-commit-config.yaml @rabesss
 
 # CI/CD workflows
-/..github/workflows/ @rabesss
+/.github/workflows/ @rabesss
 
 # Documentation
 /docs/ @rabesss
@@ -24,5 +24,7 @@
 
 # Build and Makefile
 /Makefile @rabesss
-/go.mod @rabesss
-/go.sum @rabesss
+/Cargo.toml @rabesss
+/Cargo.lock @rabesss
+/gui/Cargo.toml @rabesss
+/gui/Cargo.lock @rabesss

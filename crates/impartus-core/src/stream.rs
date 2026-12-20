@@ -253,10 +253,10 @@ impl LruSegmentCache {
             || self.entries.len() >= self.max_segments)
             && !self.order.is_empty()
         {
-            if let Some(evict_key) = self.order.pop_front() {
-                if let Some(evicted) = self.entries.remove(&evict_key) {
-                    self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
-                }
+            if let Some(evict_key) = self.order.pop_front()
+                && let Some(evicted) = self.entries.remove(&evict_key)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
             }
         }
         self.total_bytes = self.total_bytes.saturating_add(value.len());
@@ -358,10 +358,10 @@ impl ProxyState {
                         let state = Arc::clone(self);
                         tokio::spawn(async move {
                             let outcome = state.compute_segment(view, idx).await;
-                            if let SegmentFetchOutcome::Ok(bytes) = &outcome {
-                                if !state.is_closed() {
-                                    state.cache.lock().await.insert(key, bytes.clone());
-                                }
+                            if let SegmentFetchOutcome::Ok(bytes) = &outcome
+                                && !state.is_closed()
+                            {
+                                state.cache.lock().await.insert(key, bytes.clone());
                             }
                             state.in_flight.lock().await.remove(&key);
                             let _ = tx.send(Some(outcome));
@@ -371,10 +371,10 @@ impl ProxyState {
                 }
             };
 
-            if rx.wait_for(|v| v.is_some()).await.is_ok() {
-                if let Some(outcome) = rx.borrow().clone() {
-                    return outcome;
-                }
+            if rx.wait_for(|v| v.is_some()).await.is_ok()
+                && let Some(outcome) = rx.borrow().clone()
+            {
+                return outcome;
             }
             let mut map = self.in_flight.lock().await;
             if map
@@ -469,13 +469,13 @@ impl ProxyState {
             }
         };
 
-        if let Some(key) = key_copy {
-            if let Err(e) = decrypt_aes_in_place(&mut data, key.as_slice()) {
-                return SegmentFetchOutcome::Err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("failed to decrypt segment: {e}"),
-                );
-            }
+        if let Some(key) = key_copy
+            && let Err(e) = decrypt_aes_in_place(&mut data, key.as_slice())
+        {
+            return SegmentFetchOutcome::Err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to decrypt segment: {e}"),
+            );
         }
 
         if self.audio_mode == AudioStreamMode::TranscodeMp3 {
@@ -1154,12 +1154,12 @@ impl StreamProgressStore {
     }
 
     fn save(&self) -> Result<()> {
-        if let Ok(meta) = fs::symlink_metadata(&self.path) {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(Error::InvalidConfig(
-                    "refusing to write stream progress over symlink or non-regular file".into(),
-                ));
-            }
+        if let Ok(meta) = fs::symlink_metadata(&self.path)
+            && (meta.file_type().is_symlink() || !meta.is_file())
+        {
+            return Err(Error::InvalidConfig(
+                "refusing to write stream progress over symlink or non-regular file".into(),
+            ));
         }
         let parent = self
             .path

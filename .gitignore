@@ -1,35 +1,21 @@
-# Allowlisting gitignore template for GO projects prevents us
-# from adding various unwanted local files, such as generated
-# files, developer configurations or IDE-specific files etc.
-#
-# Recommended: Go.AllowList.gitignore
+# Allowlist: ignore everything, then re-include only what the project tracks.
+# This keeps local configs, token caches, databases and env files out of git.
 
 # Ignore everything
 *
 
 # But not these files...
 !/.gitignore
-!/.golangci.yml
 !/.pre-commit-config.yaml
 !/.github/
 !/.github/**
 !/.dockerignore
+!/.gitleaks.toml
 !/.env.example
 !/.release-please-manifest.json
-
-!*.go
-!go.sum
-!go.mod
-!internal/library/migrations/*.sql
-!internal/tuiproto/protocol.schema.json
-!ui/src/protocol/types.gen.ts
-!ui/package.json
-!ui/bun.lock
-!ui/tsconfig.json
-!ui/src/*.ts
-!ui/src/**/*.ts
-!ui/test/*.ts
-!ui/scripts/*.ts
+!/release-please-config.json
+!/version.txt
+!/deny.toml
 
 # Rust workspace (impartus-core, impartus-cli) and isolated Rune GUI workspace.
 # Only sources are re-included: commands run inside a crate can also leave
@@ -47,82 +33,27 @@
 !/gui/impartus-gui/fixtures/*.ts
 !/gui/impartus-gui/screenshots/*.png
 
+# Repository policy tests.
+!/tests/policy/*.py
+!/tests/policy/requirements.txt
+
 !/CHANGELOG.md
 !/Dockerfile
-!README.md
-!CONTRIBUTING.md
-!SECURITY.md
-!/release-please-config.json
-!shell.nix
-!docs/**
+!/LICENSE
+!/Makefile
+!/README.md
+!/CONTRIBUTING.md
+!/SECURITY.md
+!/REVIEW.md
+!/sample.config.json
+!/docs/*.md
 
-
-!sample.config.json
-!fixtures/**
-!assets/**
-!Makefile
-!/scripts/desloppify-golangci-lint-adapter.sh
-!/scripts/test-desloppify-golangci-lint-adapter.sh
-!/scripts/run-quality-gate.sh
-!/scripts/test-quality-gate.sh
 !/scripts/run-logged.sh
 !/scripts/container-smoke.sh
-!/scripts/gen-tui-protocol.go
+!/scripts/package-image-vars.sh
 
 # ...even if they are in subdirectories
 !*/
 
-# OpenTUI dependencies and compiled sidecars stay local.
-ui/node_modules/
-ui/dist/
 /target/
 /gui/target/
-
-# Build/coverage artifacts
-coverage*.out
-*.test
-
-# Local agent/tooling workspaces and agent docs (never commit)
-.beads/
-.btca/
-.claude/
-AGENTS.md
-REVIEW.md
-best_practices.md
-CLAUDE.md
-**/CLAUDE.md
-opencode.json
-!/opencode.json
-.coderabbit.yaml
-.pr_agent.toml
-socket.yml
-.gemini/
-.github/copilot-instructions.md
-.github/instructions/
-.deepsec/
-
-
-# Factory validation and mission state (ignored, never committed)
-.factory/
-
-# Credentials and secrets
-.token
-*.token
-config.json
-
-
-
-# Desloppify quality-gate tooling is project-local. Track only project policy;
-# scan/review state remains local.
-.venv-desloppify/
-.desloppify/*
-!.desloppify/config.json
-scorecard.png
-query.json
-
-
-
-# Beads / Dolt files (added by bd init)
-.dolt/
-*.db
-.beads-credential-key

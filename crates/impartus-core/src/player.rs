@@ -284,10 +284,9 @@ impl IpcClient {
                                 // Sanitize raw file_error out of public events; only classify 401/403.
                                 if let Some(raw_err) =
                                     parsed.get("file_error").and_then(Value::as_str)
+                                    && (raw_err.contains("401") || raw_err.contains("403"))
                                 {
-                                    if raw_err.contains("401") || raw_err.contains("403") {
-                                        ev.auth_error = Some(true);
-                                    }
+                                    ev.auth_error = Some(true);
                                 }
                             }
                             events_bg.push(ev).await;
@@ -653,15 +652,14 @@ impl PlayerSession {
                     "mpv exited before IPC ready ({status})"
                 )));
             }
-            if let Ok(meta) = fs::symlink_metadata(&runtime.socket_path) {
-                if meta.file_type().is_socket() && meta.uid() == uid {
-                    let _ = fs::set_permissions(
-                        &runtime.socket_path,
-                        fs::Permissions::from_mode(0o600),
-                    );
-                    if let Ok(s) = tokio::net::UnixStream::connect(&runtime.socket_path).await {
-                        break s;
-                    }
+            if let Ok(meta) = fs::symlink_metadata(&runtime.socket_path)
+                && meta.file_type().is_socket()
+                && meta.uid() == uid
+            {
+                let _ =
+                    fs::set_permissions(&runtime.socket_path, fs::Permissions::from_mode(0o600));
+                if let Ok(s) = tokio::net::UnixStream::connect(&runtime.socket_path).await {
+                    break s;
                 }
             }
             if Instant::now() >= deadline {

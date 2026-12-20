@@ -33,7 +33,7 @@ pub fn derive_decryption_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 /// Decrypts an Impartus HLS chunk in place using a zero IV and strips PKCS7 padding
 /// leniently (matching Go `removePKCS7Padding`: invalid/absent padding leaves bytes intact).
 pub fn decrypt_aes_in_place(buf: &mut Vec<u8>, key: &[u8]) -> Result<()> {
-    if buf.is_empty() || buf.len() % 16 != 0 {
+    if buf.is_empty() || !buf.len().is_multiple_of(16) {
         return Err(Error::Crypto(format!(
             "ciphertext length {} is not a non-zero multiple of 16",
             buf.len()
@@ -44,21 +44,21 @@ pub fn decrypt_aes_in_place(buf: &mut Vec<u8>, key: &[u8]) -> Result<()> {
         16 => {
             let mut dec = Aes128CbcDec::new_from_slices(key, &iv)
                 .map_err(|e| Error::Crypto(e.to_string()))?;
-            for chunk in buf.chunks_exact_mut(16) {
+            for chunk in buf.as_chunks_mut::<16>().0 {
                 dec.decrypt_block_mut(chunk.into());
             }
         }
         24 => {
             let mut dec = Aes192CbcDec::new_from_slices(key, &iv)
                 .map_err(|e| Error::Crypto(e.to_string()))?;
-            for chunk in buf.chunks_exact_mut(16) {
+            for chunk in buf.as_chunks_mut::<16>().0 {
                 dec.decrypt_block_mut(chunk.into());
             }
         }
         32 => {
             let mut dec = Aes256CbcDec::new_from_slices(key, &iv)
                 .map_err(|e| Error::Crypto(e.to_string()))?;
-            for chunk in buf.chunks_exact_mut(16) {
+            for chunk in buf.as_chunks_mut::<16>().0 {
                 dec.decrypt_block_mut(chunk.into());
             }
         }

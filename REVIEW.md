@@ -27,3 +27,6 @@ Agents that open or update PRs in this repository must keep this section current
   a protected owner-private DACL before secret bytes are written. POSIX mode
   arguments, `Chmod(0600)`, and a preceding `Lstat` do not prove those Windows
   guarantees; require native tests for the platform-specific implementation.
+- 2026-12-20: The Rust port does not persist the token cache on Windows. Do not
+  add a Windows cache write without an owner-only protected DACL and native
+  tests, matching the 2026-08-21 rule above.

@@ -640,7 +640,7 @@ impl BackendBridge {
                 DownloadLectureOptions {
                     producer: Producer {
                         name: "impartus-gui".into(),
-                        version: env!("CARGO_PKG_VERSION").into(),
+                        version: impartus_core::VERSION.into(),
                     },
                     events: Some(ev_tx),
                     ..Default::default()

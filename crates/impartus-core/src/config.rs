@@ -16,33 +16,33 @@ pub const DEFAULT_TOKEN_CACHE_PATH: &str = ".token";
 
 /// Returns the XDG config directory (`$XDG_CONFIG_HOME/impartus` or `~/.config/impartus`).
 pub fn default_config_dir() -> PathBuf {
-    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-        if !xdg.trim().is_empty() {
-            return PathBuf::from(xdg.trim()).join("impartus");
-        }
+    if let Ok(xdg) = env::var("XDG_CONFIG_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return PathBuf::from(xdg.trim()).join("impartus");
     }
-    if let Ok(home) = env::var("HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home.trim()).join(".config").join("impartus");
-        }
+    if let Ok(home) = env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home.trim()).join(".config").join("impartus");
     }
     PathBuf::from(".impartus-config")
 }
 
 /// Returns the XDG state directory (`$XDG_STATE_HOME/impartus` or `~/.local/state/impartus`).
 pub fn default_state_dir() -> PathBuf {
-    if let Ok(xdg) = env::var("XDG_STATE_HOME") {
-        if !xdg.trim().is_empty() {
-            return PathBuf::from(xdg.trim()).join("impartus");
-        }
+    if let Ok(xdg) = env::var("XDG_STATE_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return PathBuf::from(xdg.trim()).join("impartus");
     }
-    if let Ok(home) = env::var("HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home.trim())
-                .join(".local")
-                .join("state")
-                .join("impartus");
-        }
+    if let Ok(home) = env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home.trim())
+            .join(".local")
+            .join("state")
+            .join("impartus");
     }
     PathBuf::from(".impartus-state")
 }
@@ -75,6 +75,7 @@ pub fn resolve_default_config_path() -> PathBuf {
 pub struct ProgressConfig {
     pub enabled: bool,
     pub show_speed: bool,
+    #[serde(rename = "showETA", alias = "showEta")]
     pub show_eta: bool,
     pub update_interval: String,
     pub speed_window_size: usize,
@@ -271,12 +272,12 @@ impl Config {
     /// Atomically persists configuration to `path` with mode `0600` on Unix.
     /// Never writes cached session bearer tokens into `config.json`.
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Ok(existing) = fs::symlink_metadata(path) {
-            if existing.file_type().is_symlink() || !existing.is_file() {
-                return Err(Error::InvalidConfig(
-                    "refusing to write config over symlink or non-regular file".into(),
-                ));
-            }
+        if let Ok(existing) = fs::symlink_metadata(path)
+            && (existing.file_type().is_symlink() || !existing.is_file())
+        {
+            return Err(Error::InvalidConfig(
+                "refusing to write config over symlink or non-regular file".into(),
+            ));
         }
         let parent = path
             .parent()

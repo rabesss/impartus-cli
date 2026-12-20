@@ -22,6 +22,12 @@ pub mod watch;
 pub use config::Config;
 pub use error::{Error, Result};
 
+/// Release builds set `IMPARTUS_BUILD_VERSION` to the release-please version.
+pub const VERSION: &str = match option_env!("IMPARTUS_BUILD_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 #[cfg(test)]
 mod test_support {
     pub(crate) fn private_tempdir() -> std::io::Result<tempfile::TempDir> {

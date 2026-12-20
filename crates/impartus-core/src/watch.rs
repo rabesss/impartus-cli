@@ -58,7 +58,7 @@ impl Default for WatchOptions {
             ffmpeg_bin: None,
             producer: Producer {
                 name: "impartus-cli".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
+                version: crate::VERSION.into(),
             },
             job_id: Uuid::new_v4().to_string(),
         }

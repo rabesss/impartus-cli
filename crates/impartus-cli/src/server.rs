@@ -54,10 +54,10 @@ fn authority_host(authority: &str) -> Option<&str> {
     if host.is_empty() || host.contains(':') {
         return None;
     }
-    if let Some(port) = port {
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
+    if let Some(port) = port
+        && (port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
     }
     Some(host)
 }
@@ -121,7 +121,7 @@ async fn health_handler() -> Json<Value> {
     Json(json!({
         "status": "ok",
         "service": "impartus",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": impartus_core::VERSION,
     }))
 }
 

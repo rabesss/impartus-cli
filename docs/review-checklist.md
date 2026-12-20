@@ -14,58 +14,56 @@ strongly recommended; raise them but do not block on minor cases.
 
 - **No secrets in logs or errors.** Upstream URLs may carry auth tokens in the
   query string (e.g. `fetchvideo?...&token=...`). Any error that can reach a log
-  (`log.Printf`, `fmt.Errorf` wrapping a raw URL, handler failure responses) must
-  route through `internal/secrets` (`RedactURL`, `SanitizeError`, `ScrubError`).
-  `http.Client.Do` returns a `*url.Error` that embeds the full URL — sanitize the
-  error itself, not just the explicit `%s`.
-- **Log files are owner-only.** `api.log` and any credential-adjacent log must be
-  opened with mode `0600` (or `0640` with a documented group). Never `0666`.
-- **Untrusted path overrides are validated.** CLI `--output` and API `outputPath`
-  go through `internal/paths.ValidateDownloadLocation`. Traversal (`..`) is always
-  rejected; absolute paths are rejected for the API and allowed for the local CLI
-  (the invoking user owns the filesystem). Trusted config/env values are exempt.
+  (`tracing`/`eprintln!`, `format!` around a raw URL, handler failure responses)
+  must go through `impartus_core::secrets` (`redact_token`, `displayable_origin`).
+  `reqwest::Error` embeds the request URL; strip it with `without_url()` before
+  it can reach an error message.
+- **Credential-adjacent files are owner-only.** Token caches, local playlists,
+  the library and logs are created `0600` (directories `0700`) without
+  following symlinks.
+- **Untrusted paths are validated.** Output names derived from upstream data
+  cannot traverse (`..`) or escape the output directory.
 - **Non-loopback binds require opt-in.** `ListenAddr` other than loopback
   (`0.0.0.0`, etc.) must be refused at startup unless `allowRemoteAccess`
-  (`IMPARTUS_ALLOW_REMOTE_ACCESS=1`) is set. When exposed, CORS must not send a
-  wildcard `Allow-Origin` and the WebSocket `CheckOrigin` must validate origin.
-- **Unauthenticated endpoints reveal nothing useful.** `/health` exposes only an
-  aggregate `status` (ok/misconfigured), never which credentials are set.
-- **Subprocess execution uses argv arrays.** FFmpeg/mpv must be invoked via
-  `exec.CommandContext` with discrete args — never a shell. Job persistence and
-  `.token` files stay `0600` and exclude credentials.
+  (`IMPARTUS_ALLOW_REMOTE_ACCESS=1`) is set. The loopback server rejects
+  requests whose `Host` or `Origin` is not loopback.
+- **Unauthenticated endpoints reveal nothing useful.** `/api/v1/health` returns
+  only status and version, never which credentials are set.
+- **Subprocesses get argv arrays and no credentials.** ffmpeg and mpv are run
+  with `tokio::process::Command` and discrete args, never a shell, with
+  `IMPARTUS_USERNAME`/`IMPARTUS_PASSWORD` removed from their environment, and
+  are killed when dropped.
+- **Media origin policy holds.** The session token is never sent to an origin
+  outside `baseUrl` and `mediaOrigins`, and response bodies are read against a
+  size cap. `tests/media_fetch.rs` must keep covering any change here.
 
 ## Architecture (SHOULD)
 
-- **One orchestration path per domain.** CLI and server share download/join logic
-  via `Downloader.DownloadAndJoinPlaylist`; do not reintroduce a parallel
-  per-lecture loop. Lecture selection goes through `Lectures.SelectForDownload`.
-- **No stringly-typed view conditionals.** Use `config.IncludesLeft()`,
-  `IncludesRight()`, `HasBothViews()` instead of raw `Views != "right"` checks.
+- **Domain logic lives in `impartus-core`.** The CLI and GUI stay thin; do not
+  reimplement download, selection or library logic in a front end.
 - **Defaults honor explicit config.** Fields whose zero value is meaningful
-  (e.g. `enableJitter`) must default at load time with key/env-presence detection,
-  not be force-overridden on every `ApplyDefaults()`.
-- **Split large files by concern.** Add new behavior to focused files. Production
-  Go files have a 1000-line hard cap enforced by `file_size_policy_test.go`.
-  Aim to keep test files at 1000 lines or fewer.
+  (e.g. `enableJitter`) keep an explicit value through `apply_defaults()`.
+- **Split large files by concern.** `tests/policy` caps production Rust code
+  (lines before the `#[cfg(test)]` module); new behavior goes in focused
+  modules rather than raising the cap.
 
 ## Testing (SHOULD)
 
-- `go test ./...` and `go build ./...` pass on every PR.
+- `make lint test` passes on every PR, plus `make lint-gui test-gui` for GUI
+  changes and `make policy` for workflow, Dockerfile or release changes.
 - New security-relevant code ships with a regression test that fails if the
   protection regresses (e.g. a token-leak assertion).
 - Tests use local fixtures and mocked upstreams; no network in unit tests.
 
 ## Config field checklist
 
-`internal/config/contract_test.go` requires explicit JSON tags on exported
-`Config`, `WatchConfig`, and `ProgressConfig` fields. It checks that every
-operator-facing JSON field appears in `sample.config.json` and `README.md`,
-and that every `IMPARTUS_*` override in `internal/config` appears in the
-environment binding registry and `README.md`.
+`Config` uses `#[serde(rename_all = "camelCase")]`. A new operator-facing field
+must appear in `sample.config.json` and the README configuration table, and a
+new `IMPARTUS_*` override in the README environment table.
 
 When adding or changing a config field, still review the judgment calls that
 tests cannot infer automatically: defaulting semantics (does an explicit zero
-value survive `ApplyDefaults()`?) and validation bounds in `Validate()`.
+value survive `apply_defaults()`?) and validation bounds in `validate()`.
 
 ## Complexity budget
 

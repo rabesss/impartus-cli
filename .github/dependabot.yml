@@ -3,9 +3,11 @@
 
 version: 2
 updates:
-  # Enable version updates for Go modules
-  - package-ecosystem: "gomod"
-    directory: "/"
+  # The CLI and core workspace, and the separate GUI workspace.
+  - package-ecosystem: "cargo"
+    directories:
+      - "/"
+      - "/gui"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -16,14 +18,13 @@ updates:
       include: "scope"
     labels:
       - "dependencies"
-      - "go"
+      - "rust"
     reviewers:
       - "rabesss"
     groups:
-      production-dependencies:
-        dependency-type: "production"
-      development-dependencies:
-        dependency-type: "development"
+      cargo-dependencies:
+        patterns:
+          - "*"
 
   # Enable version updates for Docker base images.
   # The Dockerfile pins dated tags (debian:bookworm-YYYYMMDD-slim@sha256) rather
@@ -44,11 +45,9 @@ updates:
       - "dependencies"
       - "docker"
     ignore:
-      # The golang tag must equal go.mod's Go version (container_build_test.go),
-      # so a new Go minor needs a hand-made PR that bumps go.mod and the
-      # analyzers too (#309). Patch bumps still arrive and need go.mod updated.
-      - dependency-name: "golang"
-        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # The rust tag must equal RUST_TOOLCHAIN in ci.yml (tests/policy), so a
+      # toolchain bump is a hand-made PR that changes both.
+      - dependency-name: "rust"
 
   # Enable version updates for GitHub Actions
   - package-ecosystem: "github-actions"

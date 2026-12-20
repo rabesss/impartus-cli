@@ -1,0 +1,12 @@
+# cargo-deny policy for the CLI and core workspace (security.yml runs
+# `cargo deny check bans sources`; cargo-audit covers advisories).
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

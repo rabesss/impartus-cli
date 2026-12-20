@@ -69,83 +69,78 @@ jobs:
             --field "release_tag=${RELEASE_TAG}"
 
   build-release:
-    name: Build Release Binaries
-    runs-on: ubuntu-latest
+    name: Build Release Binaries (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     needs: [release-please]
-    if: needs.release-please.outputs.release_created == 'true'
+    # workflow_dispatch builds every target without uploading, to test changes
+    # to this job before a release depends on it.
+    if: ${{ !cancelled() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: write
     strategy:
+      fail-fast: false
       matrix:
-        goos: [linux, darwin, windows]
-        goarch: [amd64, arm64]
+        include:
+          - { os: linux, arch: amd64, runner: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: darwin, arch: amd64, runner: macos-latest, target: x86_64-apple-darwin }
+          - { os: darwin, arch: arm64, runner: macos-latest, target: aarch64-apple-darwin }
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_TOOLCHAIN: 1.98.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: 'go.mod'
-          cache: true
+          persist-credentials: false
 
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.3.14
+      - name: Install musl tools
+        if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y musl-tools
 
-      - name: Install OpenTUI release dependencies
-        working-directory: ui
-        run: bun install --frozen-lockfile --os='*' --cpu='*'
-
-      - name: Get version
-        id: version
+      - name: Install Rust toolchain
+        shell: bash
         run: |
-          VERSION="${{ needs.release-please.outputs.version }}"
-          TAG="${{ needs.release-please.outputs.tag_name }}"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "Version: $VERSION"
-          echo "Tag: $TAG"
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "${{ matrix.target }}"
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.release-please.outputs.version }}
+        run: |
+          version="${RELEASE_VERSION:-$(cat version.txt)-dev}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Unexpected release version: $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Build release archive
+        shell: bash
         env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          VERSION: ${{ needs.release-please.outputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          EXTENSION=""
-          ARCHIVE_EXT="tar.gz"
-          if [ "$GOOS" = "windows" ]; then
-            EXTENSION=".exe"
-            ARCHIVE_EXT="zip"
+          set -euo pipefail
+          IMPARTUS_BUILD_VERSION="$VERSION" \
+          IMPARTUS_BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            cargo build --release --locked -p impartus-cli --features server --target "$TARGET"
+          BINARY_NAME="impartus"
+          BINARY="target/${TARGET}/release/${BINARY_NAME}"
+          if [ "$OS/$ARCH" != "darwin/amd64" ]; then
+            "$BINARY" version | grep -F "impartus ${VERSION} "
           fi
-          BINARY_NAME="impartus${EXTENSION}"
-          UI_BINARY_NAME="impartus-ui${EXTENSION}"
-          ARCHIVE_NAME="impartus_${VERSION}_${GOOS}_${GOARCH}.${ARCHIVE_EXT}"
-          BUILD_DIR="$(mktemp -d)"
+          ARCHIVE_NAME="impartus_${VERSION}_${OS}_${ARCH}.tar.gz"
           DIST_DIR="$(pwd)/dist"
           mkdir -p "$DIST_DIR"
-          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/rabesss/impartus-cli/internal/buildinfo.Version=${VERSION} -X github.com/rabesss/impartus-cli/internal/buildinfo.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o "${BUILD_DIR}/${BINARY_NAME}" .
-          BUN_ARCH="$GOARCH"
-          if [ "$BUN_ARCH" = "amd64" ]; then
-            BUN_ARCH="x64"
-          fi
-          (
-            cd ui
-            bun run scripts/build.ts --target="bun-${GOOS}-${BUN_ARCH}" --outfile="${BUILD_DIR}/${UI_BINARY_NAME}"
-          )
-          if [ "$GOOS" = "windows" ]; then
-            (
-              cd "$BUILD_DIR"
-              zip -9 "${DIST_DIR}/${ARCHIVE_NAME}" "${BINARY_NAME}" "${UI_BINARY_NAME}"
-            )
-          else
-            tar -C "$BUILD_DIR" -czf "${DIST_DIR}/${ARCHIVE_NAME}" "${BINARY_NAME}" "${UI_BINARY_NAME}"
-          fi
-          echo "Built: ${DIST_DIR}/${ARCHIVE_NAME}"
+          tar -C "target/${TARGET}/release" -czf "${DIST_DIR}/${ARCHIVE_NAME}" "${BINARY_NAME}"
           ls -la "${DIST_DIR}/${ARCHIVE_NAME}"
 
       - name: Upload Release Asset
+        if: needs.release-please.outputs.release_created == 'true'
         run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

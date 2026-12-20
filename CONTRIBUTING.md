@@ -2,52 +2,42 @@
 
 Thanks for helping improve `impartus-cli`.
 
-## Local Setup
+## Local setup
 
 ```sh
-go test ./...
-bun --cwd ui install --frozen-lockfile
-make build
+make build        # debug build of the impartus CLI
+make lint test    # fmt, clippy and tests for the CLI and core
+make lint-gui test-gui   # the same for the GUI workspace
+make policy       # repository policy tests (Python 3 with PyYAML)
+make security     # gitleaks, cargo-audit, cargo-deny and trivy, when installed
 ```
 
-The TUI ships as an adjacent compiled OpenTUI executable, so local UI work
-requires Bun 1.3.14 as well as the Go toolchain.
-
-If you use the Makefile:
-
-```sh
-make test
-make lint
-make security
-```
-
-## PR Guidelines
+## PR guidelines
 
 - Keep PRs small and focused.
-- Run `go test ./...` before opening a PR.
-- Update README/docs when changing commands, flags, JSON output, API endpoints, WebSocket events, or config fields.
+- Run `make lint test` before opening a PR (and the GUI targets for GUI changes).
+- Update README/docs when changing commands, flags, JSON output, API routes, or config fields.
 - Keep deterministic `--json` output stable for automation and agent workflows.
 - Do not commit account details, local configs, generated job state, downloaded media, or private logs.
 - Prefer tests with local fixtures and mocked upstream responses.
+- A fix for a class of bug comes with a guard (a test, lint or CI check) so it cannot return.
 
-## Bumping Go
+## Bumping Rust
 
-`go.mod` holds the only Go version: its `go` line (or a `toolchain` line, if
-one is ever added). CI, security scans and release builds read it through
-`actions/setup-go`, and the Dockerfile's `golang:<version>-bookworm` build image
-must match it. To bump Go, change `go.mod`, `README.md`, and the Dockerfile tag and digest in
-the same PR; `container_build_test.go` fails if they differ. A Dependabot golang
-image bump therefore needs the matching `go.mod` change before it can merge.
-Moving to a new minor release can also need newer golangci-lint and gosec
-releases built with that Go version.
+`RUST_TOOLCHAIN` in `.github/workflows/ci.yml` is the pinned toolchain. The
+release workflow and the Dockerfile's `rust:<version>-bookworm` build image must
+match it; `tests/policy` fails if they differ. Bump all three, plus the image
+digest, in one PR. Dependabot ignores the `rust` image for this reason.
 
-## Code Style
+## Code style
 
-- Follow Go naming conventions.
+- `cargo fmt` formatting and a clean `cargo clippy -- -D warnings`.
 - Keep functions small and testable.
 - Validate user-controlled paths and config values.
-- Return actionable errors without exposing private local state.
+- Return actionable errors without exposing tokens, URLs with credentials, or private local state.
 
-## Security-sensitive Changes
+## Security-sensitive changes
 
-Auth, local API authorization, path handling, media pipeline invocation, WebSocket payloads, and retry/rate-limit behavior need extra review. See [`docs/review-checklist.md`](docs/review-checklist.md) for the enforced review rubric (security blockers, architecture rules, config checklist, complexity budgets).
+Auth, the media origin policy, the local API server, path handling, ffmpeg and
+mpv invocation, and retry/rate-limit behavior need extra review. See
+[`docs/review-checklist.md`](docs/review-checklist.md) for the review rubric.

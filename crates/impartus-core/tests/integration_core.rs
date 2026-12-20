@@ -70,6 +70,11 @@ async fn login_writes_0600_cache_and_strict_media_origins_refuses_unlisted() {
         let mode = std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
+    #[cfg(not(unix))]
+    assert!(
+        !cache.exists(),
+        "non-Unix builds must not persist the session token"
+    );
 
     // Strict media origin refusal happens before sending any request.
     let unlisted = Url::parse("https://unlisted-cdn.example.com/seg0.ts").unwrap();
